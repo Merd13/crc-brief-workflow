@@ -150,3 +150,15 @@ test("outputs use the delimiter form, so a value may span lines", () => {
 test("an output that contains the delimiter is refused", () => {
   assert.throws(() => formatOutputs({ prompt: "a\nD\nb" }, "D"), /delimiter/);
 });
+
+test("the prompt asks for short, bulleted text that a reviewer can scan", () => {
+  const prompt = readFileSync(new URL("../prompt/brief-prompt.md", import.meta.url), "utf8");
+  // Bullets are lines that start with "- "; the panel and the comment both show them as a list.
+  assert.match(prompt, /lines that start with "- "/);
+  // Explicit limits, so the text stays short.
+  for (const limit of ["at most 3 bullets", "at most 5 bullets", "at most 20 words", "at most 80 words"]) {
+    assert.ok(prompt.includes(limit), limit);
+  }
+  // Every takeaway starts with one sentence that can stand alone on a card.
+  assert.match(prompt, /first line is one sentence/i);
+});
