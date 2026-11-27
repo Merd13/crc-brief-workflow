@@ -79,6 +79,29 @@ test("generate forwards progress and then the result, without the brief object",
   ]);
 });
 
+test("the message format version is 2", () => {
+  assert.equal(HOST_VERSION, "2");
+});
+
+test("instruction returns the built-in text", async () => {
+  const { sent, context } = harness({ readInstruction: () => "TEXT" });
+  await handleMessage({ id: 9, type: "instruction" }, context);
+  assert.deepEqual(sent, [{ id: 9, ok: true, value: { text: "TEXT" } }]);
+});
+
+test("generate forwards the instruction", async () => {
+  let received;
+  const { sent, context } = harness({
+    generate: async (input) => {
+      received = input.instruction;
+      return { body: "B", compact: false, headSha: "abc", brief: { items: [] }, stats: { seconds: 1, turns: 1, costUsd: 0, anchorsMoved: 0 } };
+    },
+  });
+  await handleMessage({ id: 4, type: "generate", pr: { org: "acme", repo: "payments", number: 7 }, token: "t0ken", instruction: "Mine {{REPO}}" }, context);
+  assert.equal(received, "Mine {{REPO}}");
+  assert.equal(sent.at(-1).ok, true);
+});
+
 test("a helper error keeps its code and message", async () => {
   const { sent, context } = harness({ generate: async () => Promise.reject(new HostError("claude_failed", "Claude Code did not finish: Not logged in")) });
   await handleMessage({ id: 4, type: "generate", pr: {}, token: "t" }, context);

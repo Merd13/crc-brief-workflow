@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { claudeRunner, DEFAULT_MODEL, generate } from "../host/generate.mjs";
+import { builtInInstruction, claudeRunner, customGuidanceVersion, DEFAULT_MODEL, generate, MAX_INSTRUCTION_BYTES } from "../host/generate.mjs";
+import { PROMPT_RULE } from "../scripts/prepare.mjs";
 import { HostError } from "../host/checkout.mjs";
 import { localClaudeArgs } from "../lib/claude-args.mjs";
 import { runCommand } from "../lib/inputs.mjs";
@@ -301,4 +302,79 @@ test("claudeRunner reports a program that cannot be started", async () => {
   const result = await claudeRunner("/nonexistent/claude")({ args: [], cwd: tmpdir() });
   assert.equal(result.code, null);
   assert.match(result.stderr, /ENOENT/);
+});
+
+const promptOf = (call) => call.args[call.args.indexOf("-p") + 1];
+
+test("the built-in instruction is used and marked v0.2", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  try {
+    const result = await generate({ ...request, deps });
+    const line = builtInInstruction(home).split("\n")[2];
+    assert.ok(line.trim() !== "" && promptOf(claudeCalls[0]).includes(line));
+    assert.equal(result.brief.meta.guidanceVersion, "v0.2");
+    assert.equal(typeof result.stats.anchorsMoved, "number");
+  } finally {
+    cleanup();
+  }
+});
+
+test("an uploaded instruction replaces the built-in one and marks the brief", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  const instruction = "Write about {{REPO}} #{{PR_NUMBER}}.";
+  try {
+    const result = await generate({ ...request, instruction, deps });
+    assert.equal(promptOf(claudeCalls[0]), `Write about acme/payments #7.\n\n${PROMPT_RULE}`);
+    assert.equal(result.brief.meta.guidanceVersion, customGuidanceVersion(instruction));
+    assert.match(result.brief.meta.guidanceVersion, /^custom:[0-9a-f]{8}$/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("an instruction without placeholders is accepted", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  try {
+    await generate({ ...request, instruction: "Summarize the change.", deps });
+    assert.equal(promptOf(claudeCalls[0]), `Summarize the change.\n\n${PROMPT_RULE}`);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a brace text that is not a placeholder passes unchanged", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  try {
+    await generate({ ...request, instruction: "Use {{ note }} and {{lower}}", deps });
+    assert.ok(promptOf(claudeCalls[0]).startsWith("Use {{ note }} and {{lower}}\n\n"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("an unknown placeholder is refused before anything runs", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  const commands = [];
+  const run = (...args) => (commands.push(args), deps.run(...args));
+  try {
+    await assert.rejects(generate({ ...request, instruction: "{{SECRET}}", deps: { ...deps, run } }), hostError("invalid", /\{\{SECRET\}\}/));
+    assert.equal(commands.length, 0);
+    assert.equal(claudeCalls.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("an empty, blank, non-string or oversized instruction is refused", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  try {
+    for (const instruction of ["", "   ", 42, null, "x".repeat(MAX_INSTRUCTION_BYTES + 1), "é".repeat(MAX_INSTRUCTION_BYTES / 2 + 1)]) {
+      await assert.rejects(generate({ ...request, instruction, deps }), hostError("invalid"));
+    }
+    assert.equal(claudeCalls.length, 0);
+    await generate({ ...request, instruction: "x".repeat(MAX_INSTRUCTION_BYTES), deps });
+    assert.equal(claudeCalls.length, 1);
+  } finally {
+    cleanup();
+  }
 });

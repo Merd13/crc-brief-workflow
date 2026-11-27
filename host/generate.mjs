@@ -1,6 +1,7 @@
 // One local run: from a pull request to the rendered brief comment.
 // It uses the same prompt, schema, validation and rendering as the GitHub Action.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { workspaceReader } from "../lib/anchors.mjs";
@@ -22,6 +23,45 @@ const isToken = (value) => typeof value === "string" && /^[\x21-\x7e]{1,255}$/.t
 
 // The model name becomes a command-line argument. A leading "-" would make it an option.
 const isModel = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$/.test(value);
+/** An uploaded instruction may be this long, measured in UTF-8 bytes (64 KB). */
+export const MAX_INSTRUCTION_BYTES = 65536;
+
+/**
+ * The mark a brief carries when an uploaded instruction wrote it. The hash covers the text as sent,
+ * before any placeholder is filled, so the same upload always gets the same mark.
+ * @param {string} text
+ * @returns {string} "custom:" and 8 hexadecimal characters
+ */
+export function customGuidanceVersion(text) {
+  return "custom:" + createHash("sha256").update(text, "utf8").digest("hex").slice(0, 8);
+}
+
+/**
+ * The instruction that ships with this helper.
+ * @param {string} home This repository's folder.
+ * @returns {string}
+ */
+export function builtInInstruction(home) {
+  return readFileSync(join(home, "prompt/brief-prompt.md"), "utf8");
+}
+
+// Refuses an instruction that cannot be used. This runs before any GitHub request, git command or Claude call.
+function checkInstruction(instruction, { repo, number }) {
+  if (instruction === undefined) return;
+  if (typeof instruction !== "string" || instruction.trim() === "") {
+    throw new HostError("invalid", "The instruction must be text that is not empty.");
+  }
+  if (Buffer.byteLength(instruction, "utf8") > MAX_INSTRUCTION_BYTES) {
+    throw new HostError("invalid", `The instruction is longer than ${MAX_INSTRUCTION_BYTES / 1024} KB.`);
+  }
+  try {
+    // A trial fill with the real names finds an unknown placeholder now, not after the checkout.
+    buildPrompt(instruction, { repo, number, baseSha: "0".repeat(40), headSha: "0".repeat(40) });
+  } catch (error) {
+    throw new HostError("invalid", error.message);
+  }
+}
+
 const firstLine = (text) => String(text ?? "").trim().split("\n")[0] ?? "";
 const stopIfCancelled = (signal) => {
   if (signal?.aborted) throw new HostError("cancelled", "The run was stopped.");
@@ -56,20 +96,21 @@ export function claudeRunner(claudePath, timeoutMs = CLAUDE_TIMEOUT_MS) {
 }
 
 /**
- * @param {{ pr: unknown, token: string, model?: string, signal?: AbortSignal,
+ * @param {{ pr: unknown, token: string, model?: string, instruction?: string, signal?: AbortSignal,
  *           onProgress?: (stage: "reading_pr" | "fetching_code" | "analyzing" | "validating") => void,
  *           deps: { fetch: typeof fetch, run: Function, runClaude: Function, cacheDir: string, home: string, now: () => string } }} input
  *   `deps.home` is this repository's folder; `deps.cacheDir` holds the helper's clones.
  * @returns {Promise<{ body: string, compact: boolean, brief: any, headSha: string,
- *                     stats: { seconds: number, turns: number, costUsd: number } }>}
+ *                     stats: { seconds: number, turns: number, costUsd: number, anchorsMoved: number } }>}
  * @throws {HostError}
  */
-export async function generate({ pr, token, model = DEFAULT_MODEL, deps, onProgress = () => {}, signal }) {
+export async function generate({ pr, token, model = DEFAULT_MODEL, instruction, deps, onProgress = () => {}, signal }) {
   const { org, repo, number } = validatePr(pr);
   if (!isToken(token)) throw new HostError("invalid", "The request has no usable GitHub token.");
   if (!isModel(model)) throw new HostError("invalid", "The model name is not valid.");
-  const started = Date.now();
   const fullName = `${org}/${repo}`;
+  checkInstruction(instruction, { repo: fullName, number });
+  const started = Date.now();
   // Every command can be stopped: by the caller, and by a time limit.
   const run = (command, args, options) => deps.run(command, args, { ...options, signal, timeoutMs: GIT_TIMEOUT_MS });
 
@@ -100,7 +141,7 @@ export async function generate({ pr, token, model = DEFAULT_MODEL, deps, onProgr
     await writeBriefInputs({ cwd: checkout.dir, pr: facts, run: isolatedGit(run) });
 
     onProgress("analyzing");
-    const prompt = buildPrompt(readFileSync(join(deps.home, "prompt/brief-prompt.md"), "utf8"), {
+    const prompt = buildPrompt(instruction ?? builtInInstruction(deps.home), {
       repo: fullName,
       number,
       baseSha: facts.baseSha,
@@ -132,6 +173,7 @@ export async function generate({ pr, token, model = DEFAULT_MODEL, deps, onProgr
       pr: facts,
       model,
       now: deps.now(),
+      guidanceVersion: instruction === undefined ? undefined : customGuidanceVersion(instruction),
       readLines: workspaceReader(checkout.dir),
       runUrl: undefined,
     });
@@ -145,6 +187,7 @@ export async function generate({ pr, token, model = DEFAULT_MODEL, deps, onProgr
         seconds: Math.round((Date.now() - started) / 1000),
         turns: output.num_turns ?? 0,
         costUsd: output.total_cost_usd ?? 0,
+        anchorsMoved: built.anchorsMoved,
       },
     };
   } finally {

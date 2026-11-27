@@ -8,11 +8,11 @@ import { assembleBrief } from "../lib/assemble.mjs";
 import { BriefTooLargeError, renderComment } from "../lib/render.mjs";
 
 /**
- * @param {{ structuredOutput?: string, pr: any, model: string, now: string,
+ * @param {{ structuredOutput?: string, pr: any, model: string, now: string, guidanceVersion?: string,
  *           readLines: (path: string) => string[] | null, runUrl: string }} input
  * @returns {{ ok: true, body: string, brief: any, compact: boolean, anchorsMoved: number } | { ok: false, errors: string[] }}
  */
-export function buildComment({ structuredOutput, pr, model, now, readLines, runUrl }) {
+export function buildComment({ structuredOutput, pr, model, now, guidanceVersion, readLines, runUrl }) {
   if (typeof structuredOutput !== "string" || structuredOutput.trim() === "") {
     return { ok: false, errors: ["Claude Code returned no structured output."] };
   }
@@ -24,7 +24,7 @@ export function buildComment({ structuredOutput, pr, model, now, readLines, runU
   }
   // The contract strips each reference's quote, so read the quotes before the shape check.
   const quotes = takeQuotes(generation);
-  const assembled = assembleBrief({ generation, pr, model, now });
+  const assembled = assembleBrief({ generation, pr, model, now, guidanceVersion });
   // The shape check comes first: the anchor check reads fields that it guarantees.
   const shape = parseBriefFile(assembled);
   if (!shape.ok) return { ok: false, errors: shape.errors };

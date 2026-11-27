@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The local helper. Chrome starts it when the CRC extension opens a native messaging port
-// and closes its input when the port closes. It answers two requests: "ping" and "generate".
+// and closes its input when the port closes. It answers three requests: "ping", "instruction" and "generate".
 // Standard output carries only framed messages; anything else goes to standard error.
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 import { isMain } from "../lib/actions.mjs";
 import { runCommand } from "../lib/inputs.mjs";
 import { HostError, removeStaleRuns } from "./checkout.mjs";
-import { claudeRunner, generate } from "./generate.mjs";
+import { builtInInstruction, claudeRunner, generate } from "./generate.mjs";
 import { createDecoder, encodeMessage } from "./protocol.mjs";
 
 /** Version of the message format. The extension can tell an old helper by it. */
-export const HOST_VERSION = "1";
+export const HOST_VERSION = "2";
 
 const isId = (value) => typeof value === "string" || typeof value === "number";
 /** An error message is cut to this length, so an answer always fits in one message to Chrome. */
@@ -22,7 +22,7 @@ const cut = (text) => (text.length > MAX_ERROR_LENGTH ? text.slice(0, MAX_ERROR_
 /**
  * Handles one request and sends its replies.
  * @param {unknown} message
- * @param {{ send: (message: object) => void, claudePath: string, run: Function, generate: Function,
+ * @param {{ send: (message: object) => void, claudePath: string, run: Function, generate: Function, readInstruction: () => string,
  *           state: { controller?: AbortController }, logError?: (error: unknown) => void }} context
  */
 export async function handleMessage(message, context) {
@@ -45,6 +45,16 @@ export async function handleMessage(message, context) {
     return;
   }
 
+  if (type === "instruction") {
+    try {
+      send({ id, ok: true, value: { text: context.readInstruction() } });
+    } catch (error) {
+      (context.logError ?? console.error)(error);
+      fail("unknown", "The local helper could not read its instruction.");
+    }
+    return;
+  }
+
   if (type === "generate") {
     if (context.state.controller) return fail("busy", "The local helper is already writing a brief.");
     const controller = new AbortController();
@@ -54,6 +64,7 @@ export async function handleMessage(message, context) {
         pr: message.pr,
         token: message.token,
         model: message.model,
+        instruction: message.instruction,
         signal: controller.signal,
         onProgress: (stage) => send({ id, type: "progress", stage }),
       });
@@ -106,6 +117,7 @@ function main() {
     claudePath,
     run: runCommand,
     generate: (input) => generate({ ...input, deps }),
+    readInstruction: () => builtInInstruction(deps.home),
     state: {},
   };
   const pending = new Set();

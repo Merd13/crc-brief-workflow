@@ -177,4 +177,4 @@ node --test
 | `host/` | The local helper: message format, checkout, one run, entry point and installer. |
 | `test/` | Tests for all of the above. |
 
-The helper's messages are JSON, framed as Chrome native messaging requires. Requests: `{ id, type: "ping" }` and `{ id, type: "generate", pr: { org, repo, number }, token, model? }`. Replies: `{ id, type: "progress", stage }`, then `{ id, ok: true, value }` or `{ id, ok: false, error: { code, message } }`.
+The helper's messages are JSON, framed as Chrome native messaging requires. Requests: `{ id, type: "ping" }`, `{ id, type: "instruction" }` and `{ id, type: "generate", pr: { org, repo, number }, token, model?, instruction? }`. Replies: `{ id, type: "progress", stage }`, then `{ id, ok: true, value }` or `{ id, ok: false, error: { code, message } }`. With `instruction`, the helper uses that text in place of `prompt/brief-prompt.md`, adds the fixed rule after it, and records `custom:<8 hex>` as the brief's guidance version.

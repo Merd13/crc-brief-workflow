@@ -23,3 +23,9 @@ test("only the seven contract PR fields are kept", () => {
   const brief = assembleBrief({ generation: exampleGeneration(), pr: { ...examplePr, body: "text", commits: [] }, model: "m", now });
   assert.deepEqual(Object.keys(brief.pr), ["org", "repo", "number", "url", "title", "headSha", "baseSha"]);
 });
+
+test("a given guidance version is recorded", () => {
+  const brief = assembleBrief({ generation: exampleGeneration(), pr: examplePr, model: "m", now, guidanceVersion: "custom:0a1b2c3d" });
+  assert.equal(brief.meta.guidanceVersion, "custom:0a1b2c3d");
+  assert.equal(assembleBrief({ generation: exampleGeneration(), pr: examplePr, model: "m", now }).meta.guidanceVersion, "v0.2");
+});
