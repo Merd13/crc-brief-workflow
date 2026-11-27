@@ -96,7 +96,7 @@ What a local run does on your machine:
 - It runs Claude Code with the limits below. Your Claude settings, plugins, hooks and MCP servers are not loaded, and neither are the repository's.
 - Chrome must stay open until the run ends. A small pull request takes about a minute. Usage counts against your own Claude plan.
 
-The helper accepts two requests, a status check and a brief for one pull request. It runs no other command for the extension.
+The helper accepts three requests: a status check (ping), a check of an uploaded instruction (instruction), and a brief for one pull request (generate). It runs no other command for the extension.
 
 ## What a run does
 

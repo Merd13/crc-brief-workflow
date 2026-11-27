@@ -51,6 +51,9 @@ function checkInstruction(instruction, { repo, number }) {
   if (typeof instruction !== "string" || instruction.trim() === "") {
     throw new HostError("invalid", "The instruction must be text that is not empty.");
   }
+  if (instruction.includes("\0")) {
+    throw new HostError("invalid", "The instruction contains a NUL character, which cannot be passed to Claude Code.");
+  }
   if (Buffer.byteLength(instruction, "utf8") > MAX_INSTRUCTION_BYTES) {
     throw new HostError("invalid", `The instruction is longer than ${MAX_INSTRUCTION_BYTES / 1024} KB.`);
   }
@@ -76,7 +79,14 @@ export function claudeRunner(claudePath, timeoutMs = CLAUDE_TIMEOUT_MS) {
   return ({ args, cwd, signal }) =>
     new Promise((resolve) => {
       // stdin is closed: Claude Code otherwise waits for piped input before it starts.
-      const child = spawn(claudePath, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      let child;
+      try {
+        child = spawn(claudePath, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      } catch (error) {
+        // For example an argument with a NUL character: spawn throws instead of emitting "error".
+        resolve({ code: null, stdout: "", stderr: error.message });
+        return;
+      }
       let stdout = "";
       let stderr = "";
       let timedOut = false;

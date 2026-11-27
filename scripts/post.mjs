@@ -34,7 +34,7 @@ export function buildComment({ structuredOutput, pr, model, now, guidanceVersion
   if (!checked.ok) return { ok: false, errors: checked.errors };
   try {
     const { body, compact } = renderComment(checked.brief, { runUrl });
-    return { ok: true, body, brief: checked.brief, compact, anchorsMoved: corrected.moved };
+    return { ok: true, body, brief: checked.brief, compact, anchorsMoved: corrected.moved, moves: corrected.moves };
   } catch (error) {
     if (error instanceof BriefTooLargeError) return { ok: false, errors: [error.message] };
     throw error;
@@ -72,7 +72,7 @@ export async function run({ env, fetch, now, log }) {
     return 1;
   }
   const { html_url: url } = await response.json();
-  const { brief, anchorsMoved } = result;
+  const { brief, anchorsMoved, moves } = result;
   const dropped = brief.meta.droppedAnchors?.length ?? 0;
   const lines = [
     `Brief comment: ${url}`,
@@ -82,6 +82,9 @@ export async function run({ env, fetch, now, log }) {
     `Code references moved: ${anchorsMoved}`,
   ];
   for (const line of lines) log(line);
+  for (const m of moves) {
+    log(`Moved ${m.path} lines ${m.from} to ${m.to} for item ${m.itemId} (${m.candidates} matching line${m.candidates === 1 ? "" : "s"})`);
+  }
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, lines.map((line) => `- ${line}`).join("\n") + "\n");
   return 0;
 }

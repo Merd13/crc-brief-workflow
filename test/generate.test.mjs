@@ -81,8 +81,8 @@ test("a run returns a comment that carries a valid brief for the pull request he
     const call = claudeCalls[0];
     assert.ok(call.cwd.startsWith(join(deps.cacheDir, "runs")));
     const schema = readFileSync(join(home, "contract/generation.schema.json"), "utf8").trim();
-    assert.deepEqual(call.args, localClaudeArgs({ model: DEFAULT_MODEL, schema, prompt: call.args[1] }));
-    assert.ok(call.args[1].includes("#7") && call.args[1].includes("acme/payments") && call.args[1].includes(headSha));
+    assert.deepEqual(call.args, localClaudeArgs({ model: DEFAULT_MODEL, schema, prompt: call.args.at(-1) }));
+    assert.ok(call.args.at(-1).includes("#7") && call.args.at(-1).includes("acme/payments") && call.args.at(-1).includes(headSha));
     assert.equal(call.sawDiff, true);
     assert.equal(call.sawLink, false);
     // The temporary checkout is gone.
@@ -304,7 +304,7 @@ test("claudeRunner reports a program that cannot be started", async () => {
   assert.match(result.stderr, /ENOENT/);
 });
 
-const promptOf = (call) => call.args[call.args.indexOf("-p") + 1];
+const promptOf = (call) => call.args.at(-1);
 
 test("the built-in instruction is used and marked v0.2", async () => {
   const { deps, claudeCalls, cleanup } = setup();
@@ -330,6 +330,36 @@ test("an uploaded instruction replaces the built-in one and marks the brief", as
   } finally {
     cleanup();
   }
+});
+
+test("an instruction that starts with a dash reaches Claude Code as the prompt", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  try {
+    await generate({ ...request, instruction: "- Be brief.\n- Be kind.", deps });
+    const args = claudeCalls[0].args;
+    assert.equal(args.at(-2), "--");
+    assert.ok(args.at(-1).startsWith("- Be brief."));
+    assert.equal(args.indexOf("--"), args.length - 2);
+  } finally {
+    cleanup();
+  }
+});
+
+test("an instruction with a NUL character is refused before anything runs", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  try {
+    await assert.rejects(generate({ ...request, instruction: "Write\0this.", deps }), hostError("invalid", /NUL|null character/i));
+    assert.equal(claudeCalls.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("claudeRunner reports an argument that cannot be passed instead of throwing", async () => {
+  const result = await claudeRunner("/bin/echo")({ args: ["a\0b"], cwd: tmpdir() });
+  assert.equal(result.code, null);
+  assert.equal(result.stdout, "");
+  assert.notEqual(result.stderr, "");
 });
 
 test("an instruction without placeholders is accepted", async () => {

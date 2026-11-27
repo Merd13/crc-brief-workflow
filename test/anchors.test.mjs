@@ -187,3 +187,27 @@ test("takeQuotes reads quotes by position and ignores anything else", () => {
   );
   for (const input of [null, undefined, 3, "x", {}, { items: "x" }]) assert.deepEqual(takeQuotes(input), []);
 });
+
+test("only the first non-blank line of a quote is compared", () => {
+  const kept = correct([[3, 4]], ["\n  function retry() {\n  return 1;\n}"]);
+  assert.equal(kept.moved, 0);
+  assert.deepEqual(kept.brief.items[0].sourceRefs, briefWith([3, 4]).items[0].sourceRefs);
+  assert.equal("droppedAnchors" in kept.brief.meta, false);
+  const moved = correct([[1, 2]], ["function retry() {\r\n  return 1;\r\n}"]);
+  assert.equal(moved.moved, 1);
+  assert.deepEqual(range(moved.brief.items[0].sourceRefs[0]), [3, 4]);
+});
+
+test("a move is traced with its old and new range and the number of matching lines", () => {
+  const file = ["a", "x", "b", "c", "x", "d"];
+  const r = correct([[3, 4]], ["x"], file);
+  assert.equal(r.moved, 1);
+  assert.deepEqual(r.moves, [{ itemId: r.brief.items[0].id, path: PATH, from: "3-4", to: "2-3", candidates: 2 }]);
+});
+
+test("a matching start line with an end line past the file ends at the last line, unmoved", () => {
+  const r = correct([[3, 40]], ["function retry() {"]);
+  assert.equal(r.moved, 0);
+  assert.deepEqual(r.moves, []);
+  assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [3, 6]);
+});

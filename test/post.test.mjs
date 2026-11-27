@@ -45,6 +45,33 @@ test("a shifted reference is moved and counted", () => {
   assert.equal(JSON.stringify(extractBrief(r.body)).includes("quote"), false);
 });
 
+test("a move is passed through with its details", () => {
+  const first = exampleGeneration().items[0].sourceRefs[0];
+  const file = new Array(100).fill("");
+  file[first.startLine - 1 + 5] = "the quoted line";
+  const r = buildComment({
+    ...base,
+    structuredOutput: output((g) => ((g.items[0].sourceRefs[0].quote = "the quoted line"), g)),
+    readLines: () => file,
+  });
+  assert.equal(r.moves.length, 1);
+  assert.equal(r.moves[0].to, `${first.startLine + 5}-${first.endLine + 5}`);
+  assert.equal(r.moves[0].candidates, 1);
+});
+
+test("an unmatched quote removes the reference, keeps the item and still posts", () => {
+  const r = buildComment({
+    ...base,
+    structuredOutput: output((g) => ((g.items[0].sourceRefs[0].quote = "not anywhere"), g)),
+    readLines: () => new Array(100).fill("other"),
+  });
+  assert.equal(r.ok, true, r.errors?.join("\n"));
+  assert.equal(r.brief.items.length, 2);
+  assert.ok(r.brief.meta.droppedAnchors.some((d) => d.itemId === r.brief.items[0].id && d.reason === "The quoted line was not found in the file."));
+  assert.equal(r.brief.items[0].sourceRefs.length, exampleGeneration().items[0].sourceRefs.length - 1);
+  assert.ok(r.body.length > 0);
+});
+
 test("output without quotes still posts", () => {
   const r = buildComment({ ...base, structuredOutput: output() });
   assert.equal(r.ok, true, r.errors?.join("\n"));
@@ -183,6 +210,30 @@ test("run posts one comment for a good output", async () => {
     assert.ok(readFileSync(summary, "utf8").includes("issuecomment-1"));
     assert.ok(logs.includes("Code references moved: 0"));
     assert.ok(readFileSync(summary, "utf8").includes("- Code references moved: 0"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run logs one line per moved reference, after the counts and not in the summary", async () => {
+  const { dir, env, summary } = workspace();
+  try {
+    const first = exampleGeneration().items[0].sourceRefs[0];
+    const lines = new Array(100).fill("line");
+    lines[first.startLine - 1 + 2] = "the quoted line";
+    writeFileSync(join(env.GITHUB_WORKSPACE, "src/billing/retry-payment.ts"), lines.join("\n") + "\n");
+    const fetch = async () => new Response(JSON.stringify({ html_url: "https://example.test/c" }), { status: 201 });
+    const logs = [];
+    const structuredOutput = output((g) => ((g.items[0].sourceRefs[0].quote = "the quoted line"), g));
+    const code = await run({ env: { ...env, STRUCTURED_OUTPUT: structuredOutput }, fetch, now: () => now, log: (l) => logs.push(l) });
+    assert.equal(code, 0, logs.join("\n"));
+    const at = logs.indexOf("Code references moved: 1");
+    assert.ok(at >= 0);
+    assert.equal(
+      logs[at + 1],
+      `Moved src/billing/retry-payment.ts lines ${first.startLine}-${first.endLine} to ${first.startLine + 2}-${first.endLine + 2} for item ${exampleGeneration().items[0].id} (1 matching line)`,
+    );
+    assert.equal(readFileSync(summary, "utf8").includes("Moved src"), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

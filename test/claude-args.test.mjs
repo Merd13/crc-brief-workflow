@@ -6,7 +6,6 @@ import { ALLOWED_TOOLS, TOOLS, localClaudeArgs } from "../lib/claude-args.mjs";
 test("the local run gets exactly these flags", () => {
   assert.deepEqual(localClaudeArgs({ model: "claude-opus-5-5", schema: '{"type":"object"}', prompt: "Write the brief." }), [
     "-p",
-    "Write the brief.",
     "--model",
     "claude-opus-5-5",
     "--tools",
@@ -26,6 +25,8 @@ test("the local run gets exactly these flags", () => {
     "json",
     "--json-schema",
     '{"type":"object"}',
+    "--",
+    "Write the brief.",
   ]);
 });
 
