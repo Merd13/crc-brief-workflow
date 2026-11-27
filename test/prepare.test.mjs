@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildPrompt, formatOutputs, prepare, resolvePrNumber } from "../scripts/prepare.mjs";
+import { PROMPT_RULE, buildPrompt, formatOutputs, prepare, resolvePrNumber } from "../scripts/prepare.mjs";
 
 test("pull_request event gives the PR number", () => {
   assert.equal(resolvePrNumber({ eventName: "pull_request", event: { pull_request: { number: 7 } }, input: "" }), 7);
@@ -161,4 +161,21 @@ test("the prompt asks for short, bulleted text that a reviewer can scan", () => 
   }
   // Every takeaway starts with one sentence that can stand alone on a card.
   assert.match(prompt, /first line is one sentence/i);
+});
+
+const PROMPT_VALUES = { repo: "acme/payments", number: 248, baseSha: "base123", headSha: "head456" };
+
+test("every prompt ends with the fixed rule", () => {
+  assert.equal(buildPrompt("Hello {{REPO}}", PROMPT_VALUES), `Hello acme/payments\n\n${PROMPT_RULE}`);
+});
+
+test("the built-in prompt asks for a quote", () => {
+  const text = readFileSync(new URL("../prompt/brief-prompt.md", import.meta.url), "utf8");
+  assert.ok(text.includes("`quote`"));
+  assert.ok(text.includes("exactly"));
+});
+
+test("the built-in prompt fills without error", () => {
+  const text = readFileSync(new URL("../prompt/brief-prompt.md", import.meta.url), "utf8");
+  assert.doesNotThrow(() => buildPrompt(text, PROMPT_VALUES));
 });

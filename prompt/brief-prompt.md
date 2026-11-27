@@ -60,6 +60,8 @@ Write only takeaways a careful reviewer would be glad to have:
   - A Learning: what was learned, then why it matters, in at most 3 bullets.
   - A Check: the cases to check, at most 4 bullets, then one line that starts with "Evidence: " and says what would settle it.
 - `sourceRefs`: the code the takeaway is about. Each entry has `path`, relative to the repository root, and `startLine` and `endLine`, which are 1-based line numbers **in the file as it is at the head commit**. Open the file and read the line numbers there; do not take them from diff hunk headers, and do not estimate them. Put the most important location first. Several entries are fine for a takeaway that spans files. If you cannot point at real lines, leave `sourceRefs` empty.
+  - `quote`: the first line of the range, copied exactly from the file, without its leading spaces.
+  - Start the range on a line that identifies the code. Do not start on a blank line, a lone bracket or a lone `}`.
 
 In `readingPath`, set `itemId` only when it is the `id` of a takeaway in this brief; otherwise leave it out.
 
