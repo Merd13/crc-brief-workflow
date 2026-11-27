@@ -3,14 +3,14 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { parseBriefFile } from "../contract/contract.mjs";
 import { errorLine, githubHeaders, isMain } from "../lib/actions.mjs";
-import { checkAnchors, workspaceReader } from "../lib/anchors.mjs";
+import { checkAnchors, correctAnchors, takeQuotes, workspaceReader } from "../lib/anchors.mjs";
 import { assembleBrief } from "../lib/assemble.mjs";
 import { BriefTooLargeError, renderComment } from "../lib/render.mjs";
 
 /**
  * @param {{ structuredOutput?: string, pr: any, model: string, now: string,
  *           readLines: (path: string) => string[] | null, runUrl: string }} input
- * @returns {{ ok: true, body: string, brief: any, compact: boolean } | { ok: false, errors: string[] }}
+ * @returns {{ ok: true, body: string, brief: any, compact: boolean, anchorsMoved: number } | { ok: false, errors: string[] }}
  */
 export function buildComment({ structuredOutput, pr, model, now, readLines, runUrl }) {
   if (typeof structuredOutput !== "string" || structuredOutput.trim() === "") {
@@ -22,15 +22,19 @@ export function buildComment({ structuredOutput, pr, model, now, readLines, runU
   } catch {
     return { ok: false, errors: ["Claude Code's output is not valid JSON."] };
   }
+  // The contract strips each reference's quote, so read the quotes before the shape check.
+  const quotes = takeQuotes(generation);
   const assembled = assembleBrief({ generation, pr, model, now });
   // The shape check comes first: the anchor check reads fields that it guarantees.
   const shape = parseBriefFile(assembled);
   if (!shape.ok) return { ok: false, errors: shape.errors };
-  const checked = parseBriefFile(checkAnchors(shape.brief, readLines));
+  // Move references to their quoted lines first; the existence check then sees the corrected lines.
+  const corrected = correctAnchors(shape.brief, quotes, readLines);
+  const checked = parseBriefFile(checkAnchors(corrected.brief, readLines));
   if (!checked.ok) return { ok: false, errors: checked.errors };
   try {
     const { body, compact } = renderComment(checked.brief, { runUrl });
-    return { ok: true, body, brief: checked.brief, compact };
+    return { ok: true, body, brief: checked.brief, compact, anchorsMoved: corrected.moved };
   } catch (error) {
     if (error instanceof BriefTooLargeError) return { ok: false, errors: [error.message] };
     throw error;
@@ -68,13 +72,14 @@ export async function run({ env, fetch, now, log }) {
     return 1;
   }
   const { html_url: url } = await response.json();
-  const { brief } = result;
+  const { brief, anchorsMoved } = result;
   const dropped = brief.meta.droppedAnchors?.length ?? 0;
   const lines = [
     `Brief comment: ${url}`,
     `Size: ${result.body.length} of 65536 characters${result.compact ? " (compact form)" : ""}`,
     `Items: ${brief.items.length} (${brief.items.filter((i) => i.type === "check").length} checks, ${brief.items.filter((i) => i.type === "learning").length} learnings)`,
     `Code references removed: ${dropped}`,
+    `Code references moved: ${anchorsMoved}`,
   ];
   for (const line of lines) log(line);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, lines.map((line) => `- ${line}`).join("\n") + "\n");

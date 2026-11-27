@@ -104,7 +104,7 @@ The helper accepts two requests, a status check and a brief for one pull request
 2. It reads the pull request from the GitHub API and checks out the head commit.
 3. It writes the pull request's text, the diff and the commit messages into a `.crc-brief` folder in the checkout.
 4. Claude Code reads those files and the repository, and returns the brief's context, reading path and takeaways as structured output.
-5. The next step adds the pull request facts and the metadata. It removes each code reference that does not exist at the head commit and records it in `meta.droppedAnchors`. Then it validates the brief against the contract and renders the comment.
+5. The next step adds the pull request facts and the metadata. It first moves each code reference to the line that Claude Code quoted, and removes it when the quoted line is not in the file. It then removes each code reference that does not exist at the head commit and records it in `meta.droppedAnchors`. Then it validates the brief against the contract and renders the comment.
 6. In GitHub Actions, the workflow posts the comment with its own token, so the author is `github-actions[bot]`. On your machine, the extension posts it, so the author is you.
 
 A run that fails, or whose brief is not valid, posts nothing.

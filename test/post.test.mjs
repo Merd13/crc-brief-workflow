@@ -28,6 +28,29 @@ test("a good output becomes a comment that carries a valid brief", () => {
   assert.ok(r.body.length <= 65536);
 });
 
+test("a shifted reference is moved and counted", () => {
+  const quoted = (g) => {
+    g.items[0].sourceRefs[0].quote = "the quoted line";
+    return g;
+  };
+  const first = exampleGeneration().items[0].sourceRefs[0];
+  // The quoted line sits 5 lines lower than the stated start line.
+  const file = new Array(100).fill("");
+  file[first.startLine - 1 + 5] = "the quoted line";
+  const r = buildComment({ ...base, structuredOutput: output(quoted), readLines: () => file });
+  assert.equal(r.ok, true, r.errors?.join("\n"));
+  assert.equal(r.brief.items[0].sourceRefs[0].startLine, first.startLine + 5);
+  assert.equal(r.anchorsMoved, 1);
+  assert.equal(JSON.stringify(r.brief).includes("quote"), false);
+  assert.equal(JSON.stringify(extractBrief(r.body)).includes("quote"), false);
+});
+
+test("output without quotes still posts", () => {
+  const r = buildComment({ ...base, structuredOutput: output() });
+  assert.equal(r.ok, true, r.errors?.join("\n"));
+  assert.equal(r.anchorsMoved, 0);
+});
+
 test("empty output posts nothing", () => {
   for (const structuredOutput of ["", "  ", undefined]) {
     assert.deepEqual(buildComment({ ...base, structuredOutput }), {
@@ -158,6 +181,8 @@ test("run posts one comment for a good output", async () => {
     assert.equal(brief.items[0].sourceRefs.length, 1);
     assert.ok(logs.join("\n").includes("https://github.com/acme/payments/pull/248#issuecomment-1"));
     assert.ok(readFileSync(summary, "utf8").includes("issuecomment-1"));
+    assert.ok(logs.includes("Code references moved: 0"));
+    assert.ok(readFileSync(summary, "utf8").includes("- Code references moved: 0"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

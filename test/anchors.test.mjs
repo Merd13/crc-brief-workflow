@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { checkAnchors, toLines, workspaceReader } from "../lib/anchors.mjs";
+import { checkAnchors, correctAnchors, takeQuotes, toLines, workspaceReader } from "../lib/anchors.mjs";
 import { exampleBrief } from "./helpers.mjs";
 
 const lines = (n) => new Array(n).fill("");
@@ -78,4 +78,112 @@ test("workspaceReader refuses paths outside the root", () => {
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
+});
+
+// Tests for correcting references by their quote.
+const FILE = ["import x", "", "function retry() {", "  return 1;", "}", "export default retry;"];
+const PATH = "src/billing/retry-payment.ts";
+const briefWith = (...refs) => {
+  const brief = exampleBrief();
+  brief.items = [{ ...brief.items[0], sourceRefs: refs.map(([startLine, endLine]) => ({ path: PATH, startLine, endLine })) }];
+  return brief;
+};
+const correct = (refs, quotes, file = FILE) => correctAnchors(briefWith(...refs), [quotes], () => file);
+const range = (r) => [r.startLine, r.endLine];
+
+test("a quote that matches the stated line keeps the reference", () => {
+  const r = correct([[3, 4]], ["function retry() {"]);
+  assert.equal(r.moved, 0);
+  assert.deepEqual(r.brief.items[0].sourceRefs, briefWith([3, 4]).items[0].sourceRefs);
+});
+
+test("a reference shifted down is moved to its quote, keeping its length", () => {
+  const r = correct([[1, 2]], ["function retry() {"]);
+  assert.equal(r.moved, 1);
+  assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [3, 4]);
+});
+
+test("a reference shifted up is moved to its quote", () => {
+  const r = correct([[6, 6]], ["function retry() {"]);
+  assert.equal(r.moved, 1);
+  assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [3, 3]);
+});
+
+test("the nearest of two matching lines wins, and a tie goes to the earlier line", () => {
+  const file = ["a", "x", "b", "c", "x", "d", "e", "x"];
+  assert.deepEqual(range(correct([[5, 5]], ["x"], file).brief.items[0].sourceRefs[0]), [5, 5]);
+  assert.deepEqual(range(correct([[6, 6]], ["x"], file).brief.items[0].sourceRefs[0]), [5, 5]);
+  assert.deepEqual(range(correct([[3, 3]], ["x"], file).brief.items[0].sourceRefs[0]), [2, 2]);
+  assert.deepEqual(range(correct([[3, 3]], ["x"], ["x", "q", "r", "q", "x"]).brief.items[0].sourceRefs[0]), [1, 1]);
+});
+
+test("a start line past the end of the file is moved when the quote matches inside it", () => {
+  const r = correct([[50, 52]], ["export default retry;"]);
+  assert.equal(r.moved, 1);
+  assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [6, 6]);
+});
+
+test("a move that would pass the end of the file ends at the last line", () => {
+  const r = correct([[1, 5]], ["}"]);
+  assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [5, 6]);
+});
+
+test("a quote found nowhere removes the reference and records why", () => {
+  const r = correct([[1, 2]], ["not in the file"]);
+  assert.equal(r.moved, 0);
+  assert.equal(r.brief.items.length, 1);
+  assert.deepEqual(r.brief.items[0].sourceRefs, []);
+  assert.deepEqual(r.brief.meta.droppedAnchors, [
+    { itemId: r.brief.items[0].id, path: PATH, reason: "The quoted line was not found in the file." },
+  ]);
+});
+
+test("one of two references removed keeps the other and the item", () => {
+  const r = correct([[1, 2], [3, 4]], ["not in the file", "function retry() {"]);
+  assert.equal(r.brief.items.length, 1);
+  assert.deepEqual(r.brief.items[0].sourceRefs.map(range), [[3, 4]]);
+  assert.equal(r.brief.meta.droppedAnchors.length, 1);
+});
+
+test("whitespace differences do not prevent a match", () => {
+  const r = correct([[1, 1]], ["   function  retry() {"]);
+  assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [3, 3]);
+  assert.equal(r.moved, 1);
+});
+
+test("a Windows line ending matches", () => {
+  const r = correct([[1, 1]], ["function retry() {"], toLines("a\r\nfunction retry() {\r\n"));
+  assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [2, 2]);
+});
+
+test("no quote, or a blank quote, keeps today's behavior", () => {
+  for (const quotes of [[undefined], ["   "], [""], []]) {
+    const r = correct([[1, 2]], quotes);
+    assert.equal(r.moved, 0);
+    assert.deepEqual(range(r.brief.items[0].sourceRefs[0]), [1, 2]);
+    assert.equal("droppedAnchors" in r.brief.meta, false);
+  }
+  assert.equal(correctAnchors(briefWith([1, 2]), [], () => FILE).moved, 0);
+});
+
+test("a missing file is left for checkAnchors", () => {
+  const brief = briefWith([1, 2]);
+  const r = correctAnchors(brief, [["function retry() {"]], () => null);
+  assert.deepEqual(r.brief.items[0].sourceRefs, brief.items[0].sourceRefs);
+  const checked = checkAnchors(r.brief, () => null);
+  assert.equal(checked.meta.droppedAnchors[0].reason, "The file does not exist at the brief's head commit.");
+});
+
+test("correctAnchors does not change the brief it was given", () => {
+  const brief = briefWith([1, 2]);
+  correctAnchors(brief, [["function retry() {"]], () => FILE);
+  assert.deepEqual(brief, briefWith([1, 2]));
+});
+
+test("takeQuotes reads quotes by position and ignores anything else", () => {
+  assert.deepEqual(
+    takeQuotes({ items: [{ sourceRefs: [{ quote: "a" }, { quote: 5 }, {}, null] }, { sourceRefs: "x" }, null, {}] }),
+    [["a", undefined, undefined, undefined], [], [], []],
+  );
+  for (const input of [null, undefined, 3, "x", {}, { items: "x" }]) assert.deepEqual(takeQuotes(input), []);
 });
