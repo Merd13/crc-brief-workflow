@@ -40,7 +40,7 @@ Write only Checks. Every takeaway is a **Check** (`"type": "check"`); this brief
 
 A **Check** is a concrete point to verify. Say what to verify, where in this pull request to look, and what evidence would settle it. A reviewer can apply it to this pull request and to similar work later. A Check is a prompt to look. It does not claim that a defect exists, and it does not claim that the condition holds.
 
-When a reason helps the reviewer see why a point is worth verifying, give it inside the Check, in one bullet at most. Do not write a takeaway that only explains the change, a decision or a lesson: leave it out.
+When a reason helps the reviewer see why a point is worth verifying, give it inside the Check, as one of its at most 4 bullets. Do not write a takeaway that only explains the change, a decision or a lesson: leave it out.
 
 Write only takeaways a careful reviewer would be glad to have:
 

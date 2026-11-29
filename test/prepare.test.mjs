@@ -183,3 +183,8 @@ for (const file of PROMPT_FILES) test(`the built-in prompt fills without error (
   const text = readPrompt(file);
   assert.doesNotThrow(() => buildPrompt(text, PROMPT_VALUES));
 });
+
+test("the Checks-only prompt counts a reason as one of the Check's bullets", () => {
+  const text = readPrompt("brief-prompt.md");
+  assert.ok(text.includes("as one of its at most 4 bullets"));
+});
