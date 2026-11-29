@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gitAuthEnv, HostError, isolatedGit, prepareCheckout, removeEscapingSymlinks, removeStaleRuns, validatePr } from "../host/checkout.mjs";
+import { gitAuthEnv, HostError, isCommitId, isolatedGit, prepareCheckout, removeEscapingSymlinks, removeStaleRuns, validatePr } from "../host/checkout.mjs";
 import { runCommand, writeBriefInputs } from "../lib/inputs.mjs";
-import { git, remoteWithPull } from "./helpers.mjs";
+import { advancePull, git, remoteWithPull, rewritePull } from "./helpers.mjs";
 
 test("validatePr accepts a normal pull request", () => {
   assert.deepEqual(validatePr({ org: "Merd13", repo: "new-flow", number: 1 }), { org: "Merd13", repo: "new-flow", number: 1 });
@@ -276,4 +276,113 @@ test("only the fetch gets the token, in one known variable, and it runs no hooks
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// The real URL is github.com; these tests send the same command to a local repository.
+const localRun = (remote, calls = []) => (command, args, options) => {
+  calls.push({ command, args });
+  return runCommand(command, args.map((arg) => (arg === "https://github.com/acme/payments.git" ? remote : arg)), options);
+};
+const COMMIT_GONE = "The brief's commit is no longer part of this pull request. Write a new brief first.";
+const isCommitGone = (e) => e instanceof HostError && e.code === "commit_gone" && e.message === COMMIT_GONE;
+
+test("isCommitId accepts 40 to 64 hexadecimal characters only", () => {
+  assert.equal(isCommitId("a".repeat(40)), true);
+  assert.equal(isCommitId("F".repeat(64)), true);
+  assert.equal(isCommitId("a".repeat(39)), false);
+  assert.equal(isCommitId("--upload-pack=x"), false);
+  assert.equal(isCommitId(undefined), false);
+});
+
+test("a named commit that is the head is checked out", async () => {
+  const { root, remote, baseSha, headSha } = remoteWithPull();
+  try {
+    const cacheDir = join(root, "cache");
+    const checkout = await prepareCheckout({ cacheDir, org: "acme", repo: "payments", number: 7, headSha, baseSha, commit: headSha, token: "t0ken", run: localRun(remote) });
+    assert.equal(git(checkout.dir, "rev-parse", "HEAD"), headSha);
+    await checkout.cleanup();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a named commit behind the head is checked out, not the head", async () => {
+  const { root, remote, baseSha, headSha } = remoteWithPull();
+  try {
+    const newHead = advancePull({ root, remote });
+    const cacheDir = join(root, "cache");
+    const calls = [];
+    const inner = localRun(remote);
+    const run = (command, args, options) => (calls.push({ args, env: options?.env ?? {} }), inner(command, args, options));
+    const checkout = await prepareCheckout({ cacheDir, org: "acme", repo: "payments", number: 7, headSha: newHead, baseSha, commit: headSha, token: "t0ken", run });
+    assert.equal(git(checkout.dir, "rev-parse", "HEAD"), headSha);
+    assert.equal(readFileSync(join(checkout.dir, "a.txt"), "utf8"), "one\ntwo\n");
+    // The ancestor check reads pull request content: it is isolated like every command but the fetch.
+    const check = calls.find((call) => call.args.includes("merge-base"));
+    assert.equal(check.env.GIT_CONFIG_GLOBAL, "/dev/null");
+    assert.equal(check.env.GIT_CONFIG_NOSYSTEM, "1");
+    assert.ok(check.args[0].startsWith("--git-dir="), check.args.join(" "));
+    const secret = Buffer.from("x-access-token:t0ken").toString("base64");
+    assert.deepEqual(Object.entries(check.env).filter(([, v]) => String(v).includes("t0ken") || String(v).includes(secret)), []);
+    assert.equal("GIT_CONFIG_VALUE_0" in check.env, false);
+    await checkout.cleanup();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a commit that the pull request no longer contains is commit_gone", async () => {
+  const { root, remote, baseSha, headSha } = remoteWithPull();
+  try {
+    const cacheDir = join(root, "cache");
+    const run = localRun(remote);
+    // The first checkout fills the cache, so the old commit is still in it after the force push.
+    const first = await prepareCheckout({ cacheDir, org: "acme", repo: "payments", number: 7, headSha, baseSha, token: "t0ken", run });
+    await first.cleanup();
+    const newHead = rewritePull({ root, remote });
+    await assert.rejects(
+      prepareCheckout({ cacheDir, org: "acme", repo: "payments", number: 7, headSha: newHead, baseSha, commit: headSha, token: "t0ken", run }),
+      isCommitGone,
+    );
+    assert.deepEqual(readdirSync(join(cacheDir, "runs")), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a commit that git does not know is commit_gone", async () => {
+  const { root, remote, baseSha, headSha } = remoteWithPull();
+  try {
+    await assert.rejects(
+      prepareCheckout({ cacheDir: join(root, "cache"), org: "acme", repo: "payments", number: 7, headSha, baseSha, commit: "f".repeat(40), token: "t0ken", run: localRun(remote) }),
+      isCommitGone,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a stopped ancestor check is not reported as commit_gone", async () => {
+  const { root, remote, baseSha, headSha } = remoteWithPull();
+  try {
+    const inner = localRun(remote);
+    const run = (command, args, options) =>
+      args.includes("merge-base") ? Promise.reject(Object.assign(new Error("aborted"), { code: "ABORT_ERR" })) : inner(command, args, options);
+    await assert.rejects(
+      prepareCheckout({ cacheDir: join(root, "cache"), org: "acme", repo: "payments", number: 7, headSha, baseSha, commit: headSha, token: "t0ken", run }),
+      (e) => e.code === "ABORT_ERR",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a named commit that is not a commit id runs nothing", async () => {
+  const calls = [];
+  const run = async (...args) => (calls.push(args), "");
+  await assert.rejects(
+    prepareCheckout({ cacheDir: join(tmpdir(), "crc-none"), org: "acme", repo: "payments", number: 7, headSha: "a".repeat(40), baseSha: "b".repeat(40), commit: "--upload-pack=x", token: "t", run }),
+    (error) => error instanceof HostError && error.code === "invalid" && error.message === "The pull request's commit ids are not valid.",
+  );
+  assert.equal(calls.length, 0);
 });

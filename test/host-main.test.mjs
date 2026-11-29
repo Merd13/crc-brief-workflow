@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { handleMessage, HOST_VERSION } from "../host/main.mjs";
+import { handleMessage, HOST_VERSION, shutdownOnce } from "../host/main.mjs";
 import { HostError } from "../host/checkout.mjs";
 import { createDecoder, encodeMessage } from "../host/protocol.mjs";
 
@@ -15,6 +15,7 @@ function harness(overrides = {}) {
     claudePath: "/opt/bin/claude",
     run: async () => "2.1.322 (Claude Code)\n",
     generate: async () => assert.fail("generate was not expected"),
+    ask: async () => assert.fail("ask was not expected"),
     state: {},
     ...overrides,
   };
@@ -79,8 +80,8 @@ test("generate forwards progress and then the result, without the brief object",
   ]);
 });
 
-test("the message format version is 2", () => {
-  assert.equal(HOST_VERSION, "2");
+test("the message format version is 3", () => {
+  assert.equal(HOST_VERSION, "3");
 });
 
 test("instruction returns the built-in text", async () => {
@@ -133,6 +134,78 @@ test("a second generate while one runs is refused", async () => {
   assert.equal(sent[1].ok, true);
 });
 
+const askMessage = { id: 8, type: "ask", kind: "question", pr: { org: "acme", repo: "payments", number: 7 }, token: "t0ken", commit: "a".repeat(40),
+  item: { type: "check", title: "T", content: "C", sourceRefs: [] }, context: { documented: "D", interpretation: "I", approach: "A" }, question: "Q?", thread: [] };
+const askValue = { answer: { text: "A.", view: "", couldNotConfirm: [], refs: [] }, commit: "a".repeat(40), headSha: "a".repeat(40), behind: false,
+  model: "claude-sonnet-5-5", refsMoved: 0, refsRemoved: 0, stats: { seconds: 1, turns: 2, costUsd: 0.01 } };
+const generateMessage = { id: 7, type: "generate", pr: {}, token: "t" };
+const generateValue = { body: "B", compact: false, headSha: "h", brief: { items: [] }, stats: {} };
+
+test("ask forwards its fields and progress, then the answer", async () => {
+  let received;
+  const { sent, context } = harness({ ask: async (input) => ((received = input), input.onProgress("analyzing"), askValue) });
+  await handleMessage(askMessage, context);
+  assert.equal(received.question, "Q?");
+  assert.equal(received.kind, "question");
+  assert.equal(received.commit, "a".repeat(40));
+  assert.equal(received.token, "t0ken");
+  assert.deepEqual(received.pr, askMessage.pr);
+  assert.deepEqual(received.thread, []);
+  assert.deepEqual(received.context, askMessage.context);
+  assert.deepEqual(received.item, askMessage.item);
+  assert.ok(received.signal instanceof AbortSignal);
+  assert.deepEqual(sent, [{ id: 8, type: "progress", stage: "analyzing" }, { id: 8, ok: true, value: askValue }]);
+});
+
+test("an ask error keeps its code and message", async () => {
+  const text = "The brief's commit is no longer part of this pull request. Write a new brief first.";
+  const { sent, context } = harness({ ask: async () => Promise.reject(new HostError("commit_gone", text)) });
+  await handleMessage(askMessage, context);
+  assert.deepEqual(sent, [{ id: 8, ok: false, error: { code: "commit_gone", message: text } }]);
+});
+
+test("an unexpected ask error is reported without its details", async () => {
+  const logged = [];
+  const { sent, context } = harness({
+    ask: async () => Promise.reject(new Error("secret path /Users/x and t0ken")),
+    logError: (error) => logged.push(error.message),
+  });
+  await handleMessage(askMessage, context);
+  assert.deepEqual(sent, [{ id: 8, ok: false, error: { code: "unknown", message: "The local helper failed unexpectedly." } }]);
+  assert.deepEqual(logged, ["secret path /Users/x and t0ken"]);
+});
+
+test("a generate while a question runs is refused", async () => {
+  let release;
+  const { sent, context } = harness({ ask: () => new Promise((resolve) => (release = () => resolve(askValue))) });
+  const first = handleMessage(askMessage, context);
+  await handleMessage(generateMessage, context);
+  assert.deepEqual(sent, [{ id: 7, ok: false, error: { code: "busy", message: "The local helper is already answering a question." } }]);
+  release();
+  await first;
+  assert.equal(sent[1].id, 8);
+  assert.equal(sent[1].ok, true);
+});
+
+test("an ask while a brief is written is refused", async () => {
+  let release;
+  const { sent, context } = harness({ generate: () => new Promise((resolve) => (release = () => resolve(generateValue))) });
+  const first = handleMessage(generateMessage, context);
+  await handleMessage(askMessage, context);
+  assert.deepEqual(sent, [{ id: 8, ok: false, error: { code: "busy", message: "The local helper is already writing a brief." } }]);
+  release();
+  await first;
+  assert.equal(sent[1].id, 7);
+  assert.equal(sent[1].ok, true);
+});
+
+test("after an ask ends, the next request runs", async () => {
+  const { sent, context } = harness({ ask: async () => askValue, generate: async () => generateValue });
+  await handleMessage(askMessage, context);
+  await handleMessage(generateMessage, context);
+  assert.deepEqual(sent.map((m) => [m.id, m.ok]), [[8, true], [7, true]]);
+});
+
 /** Starts the real helper and talks to it over its stdin and stdout. */
 function startHelper(args) {
   const child = spawn(process.execPath, [mainPath, ...args], { stdio: ["pipe", "pipe", "pipe"] });
@@ -179,4 +252,26 @@ test("the real helper refuses a relative path for Claude Code", async () => {
   // A relative path would be looked up inside the pull request's checkout.
   const { exited } = startHelper(["--claude", "bin/claude"]);
   assert.equal(await exited, 2);
+});
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  test(`the real helper stops its work and exits cleanly on ${signal}`, async () => {
+    const { child, next, exited } = startHelper(["--claude", "/nonexistent/claude"]);
+    // A first reply shows that the helper is up and listening.
+    child.stdin.write(encodeMessage({ id: 1, type: "ping" }));
+    await next();
+    child.kill(signal);
+    assert.equal(await exited, 0);
+  });
+}
+
+test("shutdown stops the running work, waits for it, then exits once", async () => {
+  const controller = new AbortController();
+  const order = [];
+  // The work ends only after it was stopped, as a run that deletes its checkout does.
+  const work = new Promise((resolve) => controller.signal.addEventListener("abort", () => setTimeout(() => (order.push("cleaned"), resolve()), 10)));
+  const shutdown = shutdownOnce({ state: { controller }, pending: new Set([work]), exit: (code) => order.push(`exit ${code}`) });
+  await Promise.all([shutdown(), shutdown(), shutdown()]);
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(order, ["cleaned", "exit 0"]);
 });

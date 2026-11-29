@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The local helper. Chrome starts it when the CRC extension opens a native messaging port
-// and closes its input when the port closes. It answers three requests: "ping", "instruction" and "generate".
+// and closes its input when the port closes. It answers four requests: "ping", "instruction", "generate" and "ask".
 // Standard output carries only framed messages; anything else goes to standard error.
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -8,11 +8,12 @@ import { fileURLToPath } from "node:url";
 import { isMain } from "../lib/actions.mjs";
 import { runCommand } from "../lib/inputs.mjs";
 import { HostError, removeStaleRuns } from "./checkout.mjs";
+import { ask } from "./ask.mjs";
 import { builtInInstruction, claudeRunner, generate } from "./generate.mjs";
 import { createDecoder, encodeMessage } from "./protocol.mjs";
 
 /** Version of the message format. The extension can tell an old helper by it. */
-export const HOST_VERSION = "2";
+export const HOST_VERSION = "3";
 
 const isId = (value) => typeof value === "string" || typeof value === "number";
 /** An error message is cut to this length, so an answer always fits in one message to Chrome. */
@@ -22,8 +23,8 @@ const cut = (text) => (text.length > MAX_ERROR_LENGTH ? text.slice(0, MAX_ERROR_
 /**
  * Handles one request and sends its replies.
  * @param {unknown} message
- * @param {{ send: (message: object) => void, claudePath: string, run: Function, generate: Function, readInstruction: () => string,
- *           state: { controller?: AbortController }, logError?: (error: unknown) => void }} context
+ * @param {{ send: (message: object) => void, claudePath: string, run: Function, generate: Function, ask: Function, readInstruction: () => string,
+ *           state: { controller?: AbortController, running?: "generate" | "ask" }, logError?: (error: unknown) => void }} context
  */
 export async function handleMessage(message, context) {
   const { send } = context;
@@ -55,24 +56,47 @@ export async function handleMessage(message, context) {
     return;
   }
 
-  if (type === "generate") {
-    if (context.state.controller) return fail("busy", "The local helper is already writing a brief.");
+  if (type === "generate" || type === "ask") {
+    // One run at a time per process.
+    const { running } = context.state;
+    if (running === "generate") return fail("busy", "The local helper is already writing a brief.");
+    if (running === "ask") return fail("busy", "The local helper is already answering a question.");
     const controller = new AbortController();
     context.state.controller = controller;
+    context.state.running = type;
+    const onProgress = (stage) => send({ id, type: "progress", stage });
     try {
-      const result = await context.generate({
-        pr: message.pr,
-        token: message.token,
-        model: message.model,
-        instruction: message.instruction,
-        signal: controller.signal,
-        onProgress: (stage) => send({ id, type: "progress", stage }),
-      });
-      send({
-        id,
-        ok: true,
-        value: { body: result.body, compact: result.compact, headSha: result.headSha, items: result.brief.items.length, stats: result.stats },
-      });
+      if (type === "generate") {
+        const result = await context.generate({
+          pr: message.pr,
+          token: message.token,
+          model: message.model,
+          instruction: message.instruction,
+          signal: controller.signal,
+          onProgress,
+        });
+        send({
+          id,
+          ok: true,
+          value: { body: result.body, compact: result.compact, headSha: result.headSha, items: result.brief.items.length, stats: result.stats },
+        });
+      } else {
+        // The message's "context" is the brief's summary. It is not the helper's context.
+        const value = await context.ask({
+          pr: message.pr,
+          token: message.token,
+          model: message.model,
+          kind: message.kind,
+          commit: message.commit,
+          item: message.item,
+          context: message.context,
+          question: message.question,
+          thread: message.thread,
+          signal: controller.signal,
+          onProgress,
+        });
+        send({ id, ok: true, value });
+      }
     } catch (error) {
       if (error instanceof HostError) fail(error.code, error.message);
       else {
@@ -82,6 +106,7 @@ export async function handleMessage(message, context) {
       }
     } finally {
       context.state.controller = undefined;
+      context.state.running = undefined;
     }
     return;
   }
@@ -93,6 +118,24 @@ export async function handleMessage(message, context) {
 export function cacheDirFor(platform, env, home) {
   if (platform === "darwin") return join(home, "Library", "Caches", "crc-brief-host");
   return join(env.XDG_CACHE_HOME || join(home, ".cache"), "crc-brief-host");
+}
+
+/**
+ * Returns the one way the helper stops: it stops a running brief or question, waits until every request
+ * has finished (a run deletes its checkout as it ends), then exits. Later calls do nothing more.
+ * @param {{ state: { controller?: AbortController }, pending: Set<Promise<unknown>>, exit: (code: number) => void }} input
+ * @returns {() => Promise<void>}
+ */
+export function shutdownOnce({ state, pending, exit }) {
+  let stopping;
+  return () => {
+    stopping ??= (async () => {
+      state.controller?.abort();
+      await Promise.allSettled([...pending]);
+      exit(0);
+    })();
+    return stopping;
+  };
 }
 
 function main() {
@@ -117,6 +160,7 @@ function main() {
     claudePath,
     run: runCommand,
     generate: (input) => generate({ ...input, deps }),
+    ask: (input) => ask({ ...input, deps }),
     readInstruction: () => builtInInstruction(deps.home),
     state: {},
   };
@@ -130,13 +174,12 @@ function main() {
     (error) => console.error(error.message),
   );
   process.stdin.on("data", feed);
-  // The port closed (the extension disconnected, or Chrome quit): stop a running brief,
-  // let it remove its checkout, then leave.
-  process.stdin.on("end", async () => {
-    context.state.controller?.abort();
-    await Promise.allSettled([...pending]);
-    process.exit(0);
-  });
+  // The port closed (the extension disconnected, or Chrome quit), or the helper was told to stop
+  // (Ctrl+C in a terminal): stop a running brief or question, let it remove its checkout, then leave.
+  const shutdown = shutdownOnce({ state: context.state, pending, exit: (code) => process.exit(code) });
+  process.stdin.on("end", shutdown);
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }
 
 if (isMain(import.meta.url)) main();
