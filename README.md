@@ -120,9 +120,10 @@ Replace `Merd13/crc-brief-workflow#12` with your own pull request. Quote the `--
 - The answer is about the code at the brief's head commit. The helper reads that commit, not the newest one.
 - `--thread <file>` keeps a conversation. The file holds the earlier questions and answers as a JSON list, and a file that does not exist yet starts a thread. The tool sends the turns with the request and adds the new turn after an answer. The tool adds every turn to the file. A thread may hold at most 4 earlier turns, and the helper refuses a longer one with the error code `invalid`. After 5 questions, start a new thread file.
 - `--model <name>` sets the model. The default is `claude-sonnet-5-5`. `--claude <path>` gives Claude Code's path; without it, the tool uses `which claude`.
-- The token comes only from `GH_TOKEN`. The tool does not print it or write it to a file.
+- The token comes only from `GH_TOKEN`. The tool does not print it or write it to a file. It sends the token to the helper in the request and starts the helper without `GH_TOKEN`, so only the one `git` fetch gets the token. Other `git` commands and Claude Code do not get it.
+- Press Ctrl+C to stop a question. The helper stops the run and deletes the checkout, then the tool exits.
 
-The tool prints the progress stages, then the answer: the text, a view, what Claude Code could not confirm, the code locations with a note for each, and one line with seconds, turns, cost, model, and how many code locations moved or were removed. When the pull request has newer commits than the brief, it adds the note "The pull request has newer commits. This answer is about the older code." On an error, it prints the error code and message.
+The tool prints the progress stages, then the answer: the text, a view, what Claude Code could not confirm, the code locations with a note for each, and one line with seconds, turns, cost, model, and how many code locations moved or were removed. When the pull request has newer commits than the brief, it adds the note "The pull request has newer commits. This answer is about the older code." On an error, it prints the error code and message. Text from GitHub, the brief and the helper is printed without control characters, so it cannot change your terminal.
 
 ## What a run does
 
