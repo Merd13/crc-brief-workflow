@@ -54,3 +54,33 @@ export function remoteWithPull({ attributes } = {}) {
   git(remote, "update-ref", "refs/pull/7/head", headSha);
   return { root, remote, baseSha, headSha };
 }
+
+// Pushes what is committed in `work` as the pull request's new head, and returns that head.
+function pushPull({ root, remote }) {
+  git(join(root, "work"), "push", "-q", "-f", remote, "HEAD:refs/pull/7/head");
+  return git(join(root, "work"), "rev-parse", "HEAD");
+}
+
+/**
+ * Adds one commit on top of the pull request head made by `remoteWithPull`, and pushes it as the new head.
+ * @returns {string} the new head
+ */
+export function advancePull({ root, remote }) {
+  const work = join(root, "work");
+  writeFileSync(join(work, "a.txt"), "one\ntwo\nthree\n");
+  git(work, "add", ".");
+  git(work, "commit", "-q", "-m", "More");
+  return pushPull({ root, remote });
+}
+
+/**
+ * Like `advancePull`, but amends the head commit (a force push), so the earlier head is no longer part of the pull request.
+ * @returns {string} the new head
+ */
+export function rewritePull({ root, remote }) {
+  const work = join(root, "work");
+  writeFileSync(join(work, "a.txt"), "one\ntwo\nthree\n");
+  git(work, "add", ".");
+  git(work, "commit", "-q", "--amend", "-m", "More");
+  return pushPull({ root, remote });
+}

@@ -16,7 +16,8 @@ export class HostError extends Error {
 const NAME = /^[A-Za-z0-9._-]+$/;
 const isName = (value) =>
   typeof value === "string" && NAME.test(value) && value !== "." && value !== ".." && !value.startsWith("-");
-const isCommitId = (value) => typeof value === "string" && /^[0-9a-f]{40,64}$/i.test(value);
+/** True for a full commit id: 40 to 64 hexadecimal characters. Anything else never reaches a git command. */
+export const isCommitId = (value) => typeof value === "string" && /^[0-9a-f]{40,64}$/i.test(value);
 
 /**
  * Checks the pull request a request names. The names become part of a path and a URL,
@@ -124,14 +125,16 @@ export function removeStaleRuns(cacheDir, now = Date.now()) {
 const firstLine = (text) => String(text ?? "").trim().split("\n")[0] ?? "";
 
 /**
- * Fetches the pull request into the helper's cache and makes a temporary checkout of its head.
+ * Fetches the pull request into the helper's cache and makes a temporary checkout of its head,
+ * or of `commit` when one is named. A named commit must still be part of the pull request.
  * @param {{ cacheDir: string, org: string, repo: string, number: number, headSha: string, baseSha: string,
- *           token: string, run: (command: string, args: string[], options?: object) => Promise<string> }} input
+ *           commit?: string, token: string, run: (command: string, args: string[], options?: object) => Promise<string> }} input
  * @returns {Promise<{ dir: string, removedLinks: string[], cleanup: () => Promise<void> }>}
  */
-export async function prepareCheckout({ cacheDir, org, repo, number, headSha, baseSha, token, run }) {
+export async function prepareCheckout({ cacheDir, org, repo, number, headSha, baseSha, commit, token, run }) {
   validatePr({ org, repo, number });
   if (!isCommitId(headSha) || !isCommitId(baseSha)) throw new HostError("invalid", "The pull request's commit ids are not valid.");
+  if (commit !== undefined && !isCommitId(commit)) throw new HostError("invalid", "The pull request's commit ids are not valid.");
 
   const bare = join(cacheDir, "repos", org, `${repo}.git`);
   const isolated = isolatedGit(run);
@@ -157,10 +160,24 @@ export async function prepareCheckout({ cacheDir, org, repo, number, headSha, ba
     );
   }
 
+  if (commit !== undefined) {
+    // The cache keeps old commits after a force push, so a checkout alone would not show that one is gone.
+    try {
+      await isolated("git", [inBare, "merge-base", "--is-ancestor", commit, `refs/crc/pull/${number}`], { cwd: bare });
+    } catch (error) {
+      // Exit 1: not an ancestor. Exit 128: git does not know the commit. Anything else (a stopped or
+      // timed-out command, for example) is not an answer, so it is rethrown as it is.
+      if (error?.code === 1 || error?.code === 128) {
+        throw new HostError("commit_gone", "The brief's commit is no longer part of this pull request. Write a new brief first.");
+      }
+      throw error;
+    }
+  }
+
   mkdirSync(join(cacheDir, "runs"), { recursive: true });
   const dir = join(cacheDir, "runs", randomUUID());
   try {
-    await isolated("git", [inBare, "worktree", "add", "--detach", "--quiet", dir, headSha], { cwd: bare });
+    await isolated("git", [inBare, "worktree", "add", "--detach", "--quiet", dir, commit ?? headSha], { cwd: bare });
   } catch {
     // The fetch brought the pull request's newest head. If that is no longer `headSha`, somebody pushed.
     throw new HostError("github", "The pull request changed while the brief was being prepared. Try again.");
