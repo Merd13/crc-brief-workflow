@@ -306,14 +306,41 @@ test("claudeRunner reports a program that cannot be started", async () => {
 
 const promptOf = (call) => call.args.at(-1);
 
-test("the built-in instruction is used and marked v0.2", async () => {
+test("the built-in instruction asks for Checks only and is marked v0.3", async () => {
   const { deps, claudeCalls, cleanup } = setup();
   try {
     const result = await generate({ ...request, deps });
-    const line = builtInInstruction(home).split("\n")[2];
-    assert.ok(line.trim() !== "" && promptOf(claudeCalls[0]).includes(line));
-    assert.equal(result.brief.meta.guidanceVersion, "v0.2");
+    const prompt = promptOf(claudeCalls[0]);
+    assert.ok(prompt.startsWith(builtInInstruction(home).split("{{")[0]));
+    assert.ok(prompt.includes("Write only Checks"));
+    assert.equal(prompt.includes('"type": "learning"'), false);
+    assert.equal(result.brief.meta.guidanceVersion, "v0.3");
     assert.equal(typeof result.stats.anchorsMoved, "number");
+  } finally {
+    cleanup();
+  }
+});
+
+test("with learnings, the instruction that also asks for Learnings is used and marked v0.2", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  try {
+    const result = await generate({ ...request, learnings: true, deps });
+    const prompt = promptOf(claudeCalls[0]);
+    assert.ok(prompt.startsWith(builtInInstruction(home, { learnings: true }).split("{{")[0]));
+    assert.ok(prompt.includes('"type": "learning"'));
+    assert.equal(result.brief.meta.guidanceVersion, "v0.2");
+  } finally {
+    cleanup();
+  }
+});
+
+test("an uploaded instruction wins over learnings", async () => {
+  const { deps, claudeCalls, cleanup } = setup();
+  const instruction = "Write about {{REPO}}.";
+  try {
+    const result = await generate({ ...request, instruction, learnings: true, deps });
+    assert.equal(promptOf(claudeCalls[0]), `Write about acme/payments.\n\n${PROMPT_RULE}`);
+    assert.equal(result.brief.meta.guidanceVersion, customGuidanceVersion(instruction));
   } finally {
     cleanup();
   }

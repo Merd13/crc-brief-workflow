@@ -80,8 +80,8 @@ test("generate forwards progress and then the result, without the brief object",
   ]);
 });
 
-test("the message format version is 3", () => {
-  assert.equal(HOST_VERSION, "3");
+test("the message format version is 4", () => {
+  assert.equal(HOST_VERSION, "4");
 });
 
 test("instruction returns the built-in text", async () => {
@@ -101,6 +101,21 @@ test("generate forwards the instruction", async () => {
   await handleMessage({ id: 4, type: "generate", pr: { org: "acme", repo: "payments", number: 7 }, token: "t0ken", instruction: "Mine {{REPO}}" }, context);
   assert.equal(received, "Mine {{REPO}}");
   assert.equal(sent.at(-1).ok, true);
+});
+
+test("generate passes learnings only when it is true", async () => {
+  const received = [];
+  const { context } = harness({
+    generate: async (input) => {
+      received.push(input.learnings);
+      return { body: "B", compact: false, headSha: "abc", brief: { items: [] }, stats: { seconds: 1, turns: 1, costUsd: 0, anchorsMoved: 0 } };
+    },
+  });
+  const base = { type: "generate", pr: { org: "acme", repo: "payments", number: 7 }, token: "t0ken" };
+  for (const [id, learnings] of [[1, true], [2, "true"], [3, 1], [4, undefined]]) {
+    await handleMessage({ ...base, id, learnings }, context);
+  }
+  assert.deepEqual(received, [true, false, false, false]);
 });
 
 test("a helper error keeps its code and message", async () => {

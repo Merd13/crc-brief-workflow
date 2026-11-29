@@ -13,7 +13,7 @@ import { builtInInstruction, claudeRunner, generate } from "./generate.mjs";
 import { createDecoder, encodeMessage } from "./protocol.mjs";
 
 /** Version of the message format. The extension can tell an old helper by it. */
-export const HOST_VERSION = "3";
+export const HOST_VERSION = "4";
 
 const isId = (value) => typeof value === "string" || typeof value === "number";
 /** An error message is cut to this length, so an answer always fits in one message to Chrome. */
@@ -72,6 +72,8 @@ export async function handleMessage(message, context) {
           token: message.token,
           model: message.model,
           instruction: message.instruction,
+          // Only true asks for Learnings; anything else is the Checks-only default.
+          learnings: message.learnings === true,
           signal: controller.signal,
           onProgress,
         });

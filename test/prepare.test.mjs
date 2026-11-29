@@ -130,8 +130,12 @@ test("an unknown pull request fails readably", async () => {
   );
 });
 
-test("the prompt names the pull request and both commits", () => {
-  const template = readFileSync(new URL("../prompt/brief-prompt.md", import.meta.url), "utf8");
+/** The built-in prompts: Checks only (the default), and the one that also asks for Learnings. */
+const PROMPT_FILES = ["brief-prompt.md", "brief-prompt-with-learnings.md"];
+const readPrompt = (file) => readFileSync(new URL(`../prompt/${file}`, import.meta.url), "utf8");
+
+for (const file of PROMPT_FILES) test(`the prompt names the pull request and both commits (${file})`, () => {
+  const template = readPrompt(file);
   const prompt = buildPrompt(template, { repo: "acme/payments", number: 248, baseSha: "base123", headSha: "head456" });
   assert.ok(prompt.includes("#248"));
   assert.ok(prompt.includes("acme/payments"));
@@ -151,8 +155,8 @@ test("an output that contains the delimiter is refused", () => {
   assert.throws(() => formatOutputs({ prompt: "a\nD\nb" }, "D"), /delimiter/);
 });
 
-test("the prompt asks for short, bulleted text that a reviewer can scan", () => {
-  const prompt = readFileSync(new URL("../prompt/brief-prompt.md", import.meta.url), "utf8");
+for (const file of PROMPT_FILES) test(`the prompt asks for short, bulleted text that a reviewer can scan (${file})`, () => {
+  const prompt = readPrompt(file);
   // Bullets are lines that start with "- "; the panel and the comment both show them as a list.
   assert.match(prompt, /lines that start with "- "/);
   // Explicit limits, so the text stays short.
@@ -169,13 +173,13 @@ test("every prompt ends with the fixed rule", () => {
   assert.equal(buildPrompt("Hello {{REPO}}", PROMPT_VALUES), `Hello acme/payments\n\n${PROMPT_RULE}`);
 });
 
-test("the built-in prompt asks for a quote", () => {
-  const text = readFileSync(new URL("../prompt/brief-prompt.md", import.meta.url), "utf8");
+for (const file of PROMPT_FILES) test(`the built-in prompt asks for a quote (${file})`, () => {
+  const text = readPrompt(file);
   assert.ok(text.includes("`quote`"));
   assert.ok(text.includes("exactly"));
 });
 
-test("the built-in prompt fills without error", () => {
-  const text = readFileSync(new URL("../prompt/brief-prompt.md", import.meta.url), "utf8");
+for (const file of PROMPT_FILES) test(`the built-in prompt fills without error (${file})`, () => {
+  const text = readPrompt(file);
   assert.doesNotThrow(() => buildPrompt(text, PROMPT_VALUES));
 });
