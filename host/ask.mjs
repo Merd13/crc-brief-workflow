@@ -1,6 +1,13 @@
 // One question about one brief item, answered by read-only Claude Code from the pull request's code.
-import { parseAnswer } from "../lib/answer.mjs";
-import { HostError, isCommitId } from "./checkout.mjs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { checkAnswerRefs, parseAnswer } from "../lib/answer.mjs";
+import { workspaceReader } from "../lib/anchors.mjs";
+import { localClaudeArgs } from "../lib/claude-args.mjs";
+import { INPUT_DIR, writeBriefInputs } from "../lib/inputs.mjs";
+import { buildPrompt } from "../scripts/prepare.mjs";
+import { HostError, isCommitId, isolatedGit, prepareCheckout } from "./checkout.mjs";
+import { checkRunRequest, GIT_TIMEOUT_MS, readPullRequest, runClaudeForOutput, stopIfCancelled } from "./steps.mjs";
 
 export const ASK_DEFAULT_MODEL = "claude-sonnet-5-5";
 export const ASK_TIMEOUT_MS = 5 * 60 * 1000;
@@ -82,4 +89,93 @@ export function checkAskRequest({ kind, commit, item, context, question, thread 
     refuse(`The request is longer than ${MAX_REQUEST_BYTES / 1024} KB.`);
   }
   return checked;
+}
+
+// GitHub lists the commits oldest first. Claude reads the code at `commit`, so it gets no message of a later commit.
+function commitsUpTo(commits, commit) {
+  const end = commits.findIndex((c) => c.sha === commit);
+  return end === -1 ? [] : commits.slice(0, end + 1);
+}
+
+/**
+ * Answers a reviewer's question about one brief item, from the code at the commit the brief was written for.
+ * @param {{ pr: unknown, token: string, model?: string, kind: unknown, commit: unknown, item: unknown, context: unknown,
+ *           question: unknown, thread?: unknown, signal?: AbortSignal,
+ *           onProgress?: (stage: "reading_pr" | "fetching_code" | "analyzing" | "validating") => void,
+ *           deps: { fetch: typeof fetch, run: Function, runClaude: Function, cacheDir: string, home: string, now: () => string } }} input
+ *   `deps` is the object `generate` takes.
+ * @returns {Promise<{ answer: { text: string, view: string, couldNotConfirm: string[], refs: any[] }, commit: string,
+ *                     headSha: string, behind: boolean, model: string, refsMoved: number, refsRemoved: number,
+ *                     stats: { seconds: number, turns: number, costUsd: number } }>}
+ *   `behind` is true when the pull request has newer commits than `commit`.
+ * @throws {HostError}
+ */
+export async function ask({ pr, token, model = ASK_DEFAULT_MODEL, kind, commit, item, context, question, thread, deps, onProgress = () => {}, signal }) {
+  const { org, repo, number, fullName } = checkRunRequest({ pr, token, model });
+  const checked = checkAskRequest({ kind, commit, item, context, question, thread });
+  const started = Date.now();
+  // Every command can be stopped: by the caller, and by a time limit.
+  const run = (command, args, options) => deps.run(command, args, { ...options, signal, timeoutMs: GIT_TIMEOUT_MS });
+
+  onProgress("reading_pr");
+  const facts = await readPullRequest({ fullName, number, token, fetch: deps.fetch });
+  stopIfCancelled(signal);
+
+  onProgress("fetching_code");
+  const checkout = await prepareCheckout({
+    cacheDir: deps.cacheDir,
+    org,
+    repo,
+    number,
+    headSha: facts.headSha,
+    baseSha: facts.baseSha,
+    commit: checked.commit,
+    token,
+    run,
+  });
+  try {
+    stopIfCancelled(signal);
+    // The inputs describe the pull request as it was at the brief's commit: the diff and the commits end there.
+    const pullAtCommit = { ...facts, headSha: checked.commit, commits: commitsUpTo(facts.commits, checked.commit) };
+    await writeBriefInputs({ cwd: checkout.dir, pr: pullAtCommit, run: isolatedGit(run) });
+    // The reviewer's text goes into a file, never into the prompt: no reviewer text becomes a command-line argument.
+    const { question: q, item: i, context: c, thread: t } = checked;
+    writeFileSync(join(checkout.dir, INPUT_DIR, "ask.json"), JSON.stringify({ question: q, item: i, context: c, thread: t }, null, 2) + "\n");
+
+    onProgress("analyzing");
+    const prompt = buildPrompt(readFileSync(join(deps.home, "prompt/ask-prompt.md"), "utf8"), {
+      repo: fullName,
+      number,
+      baseSha: facts.baseSha,
+      headSha: checked.commit,
+    });
+    const schema = readFileSync(join(deps.home, "contract/answer.schema.json"), "utf8").trim();
+    const { structured, turns, costUsd } = await runClaudeForOutput({
+      runClaude: deps.runClaude,
+      args: localClaudeArgs({ model, schema, prompt }),
+      cwd: checkout.dir,
+      signal,
+      token,
+      timeoutMs: ASK_TIMEOUT_MS,
+    });
+
+    onProgress("validating");
+    // The helper's input files are not part of the pull request: a reference to them must not pass.
+    rmSync(join(checkout.dir, INPUT_DIR), { recursive: true, force: true });
+    const parsed = parseAnswer(structured, { quotes: true });
+    if (!parsed.ok) throw new HostError("invalid_answer", parsed.errors.join("\n"));
+    const refs = checkAnswerRefs(parsed.answer, workspaceReader(checkout.dir));
+    return {
+      answer: refs.answer,
+      commit: checked.commit,
+      headSha: facts.headSha,
+      behind: checked.commit !== facts.headSha,
+      model,
+      refsMoved: refs.moved,
+      refsRemoved: refs.removed,
+      stats: { seconds: Math.round((Date.now() - started) / 1000), turns, costUsd },
+    };
+  } finally {
+    await checkout.cleanup();
+  }
 }
