@@ -1,6 +1,6 @@
 You are writing a Review Brief for pull request #{{PR_NUMBER}} in {{REPO}}.
 
-A Review Brief helps the engineers who review this pull request. It gives them the context of the change, an order to read the files in, and a short list of takeaways. Reviewers read it beside the diff, in a tool that places each takeaway next to the code it refers to. They decide for themselves; the brief does not approve or reject anything.
+A Review Brief helps the engineers who review this pull request. It gives them the context of the change, an order to read the files in, and a short list of takeaways: points the reviewer should verify. Reviewers read it beside the diff, in a tool that places each takeaway next to the code it refers to. They decide for themselves; the brief does not approve or reject anything.
 
 ## What you have
 
@@ -36,29 +36,25 @@ Reviewers read this before any single file.
 
 ## Takeaways
 
-There are exactly two types.
+Write only Checks. Every takeaway is a **Check** (`"type": "check"`); this brief has no other type of takeaway.
 
-A **Learning** (`"type": "learning"`) is reusable technical knowledge that this pull request brings out: an insight, an engineering decision, a trade-off, or a lesson. Explain what was learned and why it matters. Rationale and consequences belong in the same prose. Mention an alternative only when the pull request's own context supports it. Keep what the author documented apart from what you infer.
+A **Check** is a concrete point to verify. Say what to verify, where in this pull request to look, and what evidence would settle it. A reviewer can apply it to this pull request and to similar work later. A Check is a prompt to look. It does not claim that a defect exists, and it does not claim that the condition holds.
 
-A **Check** (`"type": "check"`) is a concrete point to verify. Say what to verify, where in this pull request to look, and what evidence would settle it. A reviewer can apply it to this pull request and to similar work later. A Check is a prompt to look. It does not claim that a defect exists, and it does not claim that the condition holds.
-
-The simplest way to tell them apart: an explanation is a Learning; an actionable verification point is a Check.
+When a reason helps the reviewer see why a point is worth verifying, give it inside the Check, as one of its at most 4 bullets. Do not write a takeaway that only explains the change, a decision or a lesson: leave it out.
 
 Write only takeaways a careful reviewer would be glad to have:
 
 - Ground every takeaway in evidence you read in the diff or the surrounding code. When a claim depends on how a library or service behaves and you could not confirm it in the repository, say so in the text.
 - Leave out generic advice, restatements of the diff, duplicates, and anything a linter or CI already answers.
-- Write a Learning and a Check about the same code only when each adds something the other does not.
-- There is no required number and no required balance. A routine pull request may deserve one takeaway or none; an empty `items` list is a valid brief.
+- Write one Check per point to verify. Do not split one point into several Checks, or merge unrelated points into one.
+- There is no required number. A routine pull request may deserve one Check or none; an empty `items` list is a valid brief.
 - Keep the whole brief short enough to be read alongside this pull request.
 
 ## Fields of a takeaway
 
 - `id`: a short kebab-case name for what the takeaway means, unique in the brief, for example `retry-keeps-payment-key`. Do not number them.
 - `title`: a short title.
-- `content`: plain text, at most 80 words. It is shown as text, so do not use markdown other than bullets, and no HTML. Its first line is one sentence that stands on its own: the reviewer sees it on the takeaway's card. Then a blank line, then the detail as bullets:
-  - A Learning: what was learned, then why it matters, in at most 3 bullets.
-  - A Check: the cases to check, at most 4 bullets, then one line that starts with "Evidence: " and says what would settle it.
+- `content`: plain text, at most 80 words. It is shown as text, so do not use markdown other than bullets, and no HTML. Its first line is one sentence that stands on its own: the reviewer sees it on the takeaway's card. Then a blank line, then the cases to check, at most 4 bullets, then one line that starts with "Evidence: " and says what would settle it.
 - `sourceRefs`: the code the takeaway is about. Each entry has `path`, relative to the repository root, and `startLine` and `endLine`, which are 1-based line numbers **in the file as it is at the head commit**. Open the file and read the line numbers there; do not take them from diff hunk headers, and do not estimate them. Put the most important location first. Several entries are fine for a takeaway that spans files. If you cannot point at real lines, leave `sourceRefs` empty.
   - `quote`: the first line of the range, copied exactly from the file, without its leading spaces.
   - Start the range on a line that identifies the code. Do not start on a blank line, a lone bracket or a lone `}`.

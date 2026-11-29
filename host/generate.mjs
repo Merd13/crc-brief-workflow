@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { workspaceReader } from "../lib/anchors.mjs";
 import { localClaudeArgs } from "../lib/claude-args.mjs";
 import { INPUT_DIR, writeBriefInputs } from "../lib/inputs.mjs";
+import { LEARNINGS_GUIDANCE_VERSION } from "../lib/assemble.mjs";
 import { buildComment } from "../scripts/post.mjs";
 import { buildPrompt } from "../scripts/prepare.mjs";
 import { HostError, isolatedGit, prepareCheckout } from "./checkout.mjs";
@@ -28,12 +29,13 @@ export function customGuidanceVersion(text) {
 }
 
 /**
- * The instruction that ships with this helper.
+ * The instruction that ships with this helper: Checks only, or with `learnings` also Learnings.
  * @param {string} home This repository's folder.
+ * @param {{ learnings?: boolean }} [options]
  * @returns {string}
  */
-export function builtInInstruction(home) {
-  return readFileSync(join(home, "prompt/brief-prompt.md"), "utf8");
+export function builtInInstruction(home, { learnings = false } = {}) {
+  return readFileSync(join(home, learnings ? "prompt/brief-prompt-with-learnings.md" : "prompt/brief-prompt.md"), "utf8");
 }
 
 // Refuses an instruction that cannot be used. This runs before any GitHub request, git command or Claude call.
@@ -57,15 +59,16 @@ function checkInstruction(instruction, { repo, number }) {
 }
 
 /**
- * @param {{ pr: unknown, token: string, model?: string, instruction?: string, signal?: AbortSignal,
+ * @param {{ pr: unknown, token: string, model?: string, instruction?: string, learnings?: boolean, signal?: AbortSignal,
  *           onProgress?: (stage: "reading_pr" | "fetching_code" | "analyzing" | "validating") => void,
  *           deps: { fetch: typeof fetch, run: Function, runClaude: Function, cacheDir: string, home: string, now: () => string } }} input
  *   `deps.home` is this repository's folder; `deps.cacheDir` holds the helper's clones.
+ *   `learnings`: use the built-in instruction that also asks for Learnings. An uploaded `instruction` wins.
  * @returns {Promise<{ body: string, compact: boolean, brief: any, headSha: string,
  *                     stats: { seconds: number, turns: number, costUsd: number, anchorsMoved: number } }>}
  * @throws {HostError}
  */
-export async function generate({ pr, token, model = DEFAULT_MODEL, instruction, deps, onProgress = () => {}, signal }) {
+export async function generate({ pr, token, model = DEFAULT_MODEL, instruction, learnings = false, deps, onProgress = () => {}, signal }) {
   const { org, repo, number, fullName } = checkRunRequest({ pr, token, model });
   checkInstruction(instruction, { repo: fullName, number });
   const started = Date.now();
@@ -92,7 +95,7 @@ export async function generate({ pr, token, model = DEFAULT_MODEL, instruction, 
     await writeBriefInputs({ cwd: checkout.dir, pr: facts, run: isolatedGit(run) });
 
     onProgress("analyzing");
-    const prompt = buildPrompt(instruction ?? builtInInstruction(deps.home), {
+    const prompt = buildPrompt(instruction ?? builtInInstruction(deps.home, { learnings }), {
       repo: fullName,
       number,
       baseSha: facts.baseSha,
@@ -115,7 +118,7 @@ export async function generate({ pr, token, model = DEFAULT_MODEL, instruction, 
       pr: facts,
       model,
       now: deps.now(),
-      guidanceVersion: instruction === undefined ? undefined : customGuidanceVersion(instruction),
+      guidanceVersion: instruction !== undefined ? customGuidanceVersion(instruction) : learnings ? LEARNINGS_GUIDANCE_VERSION : undefined,
       readLines: workspaceReader(checkout.dir),
       runUrl: undefined,
     });
