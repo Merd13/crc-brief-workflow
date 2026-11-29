@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { handleMessage, HOST_VERSION } from "../host/main.mjs";
+import { handleMessage, HOST_VERSION, shutdownOnce } from "../host/main.mjs";
 import { HostError } from "../host/checkout.mjs";
 import { createDecoder, encodeMessage } from "../host/protocol.mjs";
 
@@ -252,4 +252,26 @@ test("the real helper refuses a relative path for Claude Code", async () => {
   // A relative path would be looked up inside the pull request's checkout.
   const { exited } = startHelper(["--claude", "bin/claude"]);
   assert.equal(await exited, 2);
+});
+
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  test(`the real helper stops its work and exits cleanly on ${signal}`, async () => {
+    const { child, next, exited } = startHelper(["--claude", "/nonexistent/claude"]);
+    // A first reply shows that the helper is up and listening.
+    child.stdin.write(encodeMessage({ id: 1, type: "ping" }));
+    await next();
+    child.kill(signal);
+    assert.equal(await exited, 0);
+  });
+}
+
+test("shutdown stops the running work, waits for it, then exits once", async () => {
+  const controller = new AbortController();
+  const order = [];
+  // The work ends only after it was stopped, as a run that deletes its checkout does.
+  const work = new Promise((resolve) => controller.signal.addEventListener("abort", () => setTimeout(() => (order.push("cleaned"), resolve()), 10)));
+  const shutdown = shutdownOnce({ state: { controller }, pending: new Set([work]), exit: (code) => order.push(`exit ${code}`) });
+  await Promise.all([shutdown(), shutdown(), shutdown()]);
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(order, ["cleaned", "exit 0"]);
 });

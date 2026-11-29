@@ -71,14 +71,16 @@ function checkThread(thread) {
  * Refuses an ask request that cannot be used. This runs before any GitHub request, git command or Claude call.
  * The pull request, token and model are checked elsewhere.
  * @param {{ kind?: unknown, commit?: unknown, item?: unknown, context?: unknown, question?: unknown, thread?: unknown }} request
- * @returns {{ commit: string, item: any, context: any, question: string, thread: any[] }} fresh copies with only the known fields
+ * @returns {{ commit: string, item: any, context: any, question: string, thread: any[] }} fresh copies with only the known fields;
+ *   the commit id in lowercase
  * @throws {HostError} code "invalid"
  */
 export function checkAskRequest({ kind, commit, item, context, question, thread = [] }) {
   if (kind !== "question") refuse('The kind must be "question".');
   if (!isCommitId(commit)) refuse("The commit must be a full commit id.");
   const checked = {
-    commit,
+    // GitHub writes commit ids in lowercase, and the helper compares them with GitHub's ids.
+    commit: commit.toLowerCase(),
     item: checkItem(item),
     context: checkContext(context),
     question: checkQuestion(question, "question"),

@@ -20,6 +20,9 @@ test("four earlier turns pass, five do not", () => {
 });
 test("only the kind question is accepted", () => { invalid({ kind: "evidence" }, /kind/i); invalid({ kind: undefined }, /kind/i); });
 test("the commit is required and must be a commit id", () => { invalid({ commit: undefined }, /commit/i); invalid({ commit: "main" }, /commit/i); });
+test("an uppercase commit id comes back in lowercase, as GitHub writes it", () => {
+  assert.equal(checkAskRequest(base({ commit: "AbC".repeat(13) + "d" })).commit, "abc".repeat(13) + "d");
+});
 test("the question has limits", () => {
   invalid({ question: "" }, /question/i);
   invalid({ question: " \n " }, /question/i);

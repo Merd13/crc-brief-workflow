@@ -155,6 +155,18 @@ test("an answer on an older commit reads that commit and says it is behind", asy
   }
 });
 
+test("an uppercase commit id is the head commit, not an older one", async () => {
+  const { deps, claudeCalls, headSha, cleanup } = setup();
+  try {
+    const result = await ask({ ...request(headSha.toUpperCase()), deps });
+    assert.equal(result.behind, false);
+    assert.equal(result.commit, headSha);
+    assert.deepEqual(claudeCalls[0].prJson.commits.map((c) => c.sha), [headSha]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("a commit that GitHub's list does not name leaves pr.json without commit messages", async () => {
   const { commits, deps, claudeCalls, headSha, cleanup } = setup();
   try {

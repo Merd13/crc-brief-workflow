@@ -5,7 +5,7 @@
 //       [--thread <file>] [--model <name>] [--claude <path>]
 // Without --item, it lists the brief's items. Quote the --pr value: # breaks unquoted in some shells.
 // With --thread, it reads earlier turns from the file and adds the new turn after a good answer.
-// The token comes only from GH_TOKEN. It is never printed or written to a file.
+// The token comes only from GH_TOKEN. It is never printed or written to a file, and the helper does not inherit GH_TOKEN.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,28 @@ const USAGE = [
   "Without --item, the tool lists the brief's items. Quote the --pr value.",
 ].join("\n");
 const OLDER_COMMIT_NOTE = "The pull request has newer commits. This answer is about the older code.";
+// C0 and C1 control characters, except the line break. Escape sequences could rewrite the terminal,
+// fake a link or write the clipboard.
+const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
 const OPTIONS = { "--item": "item", "--question": "question", "--thread": "thread", "--model": "model", "--claude": "claude" };
+
+/**
+ * Removes control characters, except the line break, from text that came from GitHub, the brief or the helper.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export const printable = (text) => String(text).replace(CONTROL, "");
+
+/**
+ * Returns a copy of the environment without GH_TOKEN, for the helper. The helper gets the token in the
+ * request and gives it to git for the one fetch. Otherwise every git command and Claude Code would inherit it.
+ * @param {Record<string, string | undefined>} env
+ * @returns {Record<string, string | undefined>}
+ */
+export function helperEnv(env) {
+  const { GH_TOKEN, ...rest } = env;
+  return rest;
+}
 
 /**
  * Reads the command line.
@@ -62,7 +83,8 @@ export async function findBrief({ pr, token, fetch, apiUrl = "https://api.github
       const brief = extractBrief(comment?.body);
       if (!brief || !parseBriefFile(brief).ok) continue;
       const p = brief.pr;
-      if (p.org === pr.org && String(p.repo).toLowerCase() === pr.repo.toLowerCase() && p.number === pr.number) found = brief;
+      const same = (a, b) => String(a).toLowerCase() === b.toLowerCase();
+      if (same(p.org, pr.org) && same(p.repo, pr.repo) && p.number === pr.number) found = brief;
     }
     if (comments.length < 100) return found;
   }
@@ -113,7 +135,7 @@ export function readThread(path) {
 }
 
 /**
- * Turns the helper's reply value into plain text.
+ * Turns the helper's reply value into plain text, without control characters.
  * @param {any} value
  * @returns {string}
  */
@@ -125,10 +147,10 @@ export function formatAnswer(value) {
   if (answer.refs.length) lines.push("", "Code:", ...answer.refs.map((r) => `- ${r.path}:${r.startLine}-${r.endLine}  ${r.note}`));
   if (behind) lines.push("", OLDER_COMMIT_NOTE);
   lines.push("", `${stats.seconds} s · ${stats.turns} turns · $${stats.costUsd.toFixed(2)} · ${model} · ${refsMoved} moved, ${refsRemoved} removed`);
-  return lines.join("\n");
+  return printable(lines.join("\n"));
 }
 
-const itemLines = (brief) => brief.items.map((item) => `${item.id}  [${item.type}]  ${item.title}`);
+const itemLines = (brief) => brief.items.map((item) => printable(`${item.id}  [${item.type}]  ${item.title}`));
 
 /**
  * Runs the tool. Returns the exit code.
@@ -192,13 +214,13 @@ export async function run({ argv, env, fetch, startHelper, log, findClaude }) {
     log("Could not find Claude Code. Give its path with --claude <path>.");
     return 1;
   }
-  const reply = await startHelper({ ...request, token: env.GH_TOKEN }, { claudePath, onProgress: (stage) => log(stage) });
+  const reply = await startHelper({ ...request, token: env.GH_TOKEN }, { claudePath, onProgress: (stage) => log(printable(stage)) });
   if (!reply) {
     log("The helper stopped without an answer.");
     return 1;
   }
   if (!reply.ok) {
-    log(`${reply.error.code}: ${reply.error.message}`);
+    log(printable(`${reply.error.code}: ${reply.error.message}`));
     return 1;
   }
   log(formatAnswer(reply.value));
@@ -216,14 +238,27 @@ function defaultFindClaude() {
   }
 }
 
-function defaultStartHelper(request, { claudePath, onProgress }) {
-  const main = fileURLToPath(new URL("./main.mjs", import.meta.url));
-  const child = spawn(process.execPath, [main, "--claude", claudePath], { stdio: ["pipe", "pipe", "inherit"] });
+/**
+ * Starts the helper, sends it one request and returns its reply, or null when it stops without one.
+ * Ctrl+C reaches the helper too. This tool then closes the helper's input and waits for its last reply,
+ * so the helper can stop its run and delete the checkout before the tool exits.
+ * @param {object} request
+ * @param {{ claudePath: string, onProgress: (stage: string) => void, script?: string }} options
+ *   `script` replaces host/main.mjs, for tests.
+ * @returns {Promise<any>}
+ */
+export function startHelper(request, { claudePath, onProgress, script = fileURLToPath(new URL("./main.mjs", import.meta.url)) }) {
+  const child = spawn(process.execPath, [script, "--claude", claudePath], { stdio: ["pipe", "pipe", "inherit"], env: helperEnv(process.env) });
+  const stop = () => child.stdin.end();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
   return new Promise((resolve) => {
     let done = false;
     const finish = (reply) => {
       if (done) return;
       done = true;
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
       child.stdin.end();
       resolve(reply);
     };
@@ -243,5 +278,5 @@ function defaultStartHelper(request, { claudePath, onProgress }) {
 }
 
 if (isMain(import.meta.url)) {
-  process.exit(await run({ argv: process.argv.slice(2), env: process.env, fetch, startHelper: defaultStartHelper, log: (line) => console.log(line), findClaude: defaultFindClaude }));
+  process.exit(await run({ argv: process.argv.slice(2), env: process.env, fetch, startHelper, log: (line) => console.log(line), findClaude: defaultFindClaude }));
 }

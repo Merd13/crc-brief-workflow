@@ -11,7 +11,7 @@ A Review Brief was written for this pull request. The reviewer is reading one of
 - `.crc-brief/ask.json` holds the question, the takeaway (`item`), the brief's context (`context`) and the earlier questions and answers of this thread (`thread`), oldest first.
 - Use Read, Glob and Grep on the surrounding code, tests, configuration and repository documentation, as far as the question needs.
 
-You have no shell. You can read and search files inside the repository, and nothing else.
+You have no shell. You can read and search files inside the repository, and nothing else. The `.crc-brief` folder is not part of the repository: never refer to it in the answer.
 
 ## Who wrote what
 
@@ -37,7 +37,7 @@ You have no shell. You can read and search files inside the repository, and noth
 
 ## No line numbers in the text
 
-In `text` and `view`, name files and functions, not line numbers. Line numbers go only into `refs`.
+In `text` and `view`, name files and functions, not line numbers. Line numbers go only into `refs`, because the helper can correct them there.
 
 ## Not yours to decide
 
@@ -46,7 +46,5 @@ Do not say that the Check passes or fails as a verdict. Do not tell the reviewer
 ## A question outside this pull request
 
 A question about a general concept gets a short answer that ties the concept to this code.
-
-The `.crc-brief` folder is not part of the repository: never refer to it in the answer.
 
 Return the answer as your structured output.

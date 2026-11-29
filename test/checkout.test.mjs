@@ -311,9 +311,20 @@ test("a named commit behind the head is checked out, not the head", async () => 
   try {
     const newHead = advancePull({ root, remote });
     const cacheDir = join(root, "cache");
-    const checkout = await prepareCheckout({ cacheDir, org: "acme", repo: "payments", number: 7, headSha: newHead, baseSha, commit: headSha, token: "t0ken", run: localRun(remote) });
+    const calls = [];
+    const inner = localRun(remote);
+    const run = (command, args, options) => (calls.push({ args, env: options?.env ?? {} }), inner(command, args, options));
+    const checkout = await prepareCheckout({ cacheDir, org: "acme", repo: "payments", number: 7, headSha: newHead, baseSha, commit: headSha, token: "t0ken", run });
     assert.equal(git(checkout.dir, "rev-parse", "HEAD"), headSha);
     assert.equal(readFileSync(join(checkout.dir, "a.txt"), "utf8"), "one\ntwo\n");
+    // The ancestor check reads pull request content: it is isolated like every command but the fetch.
+    const check = calls.find((call) => call.args.includes("merge-base"));
+    assert.equal(check.env.GIT_CONFIG_GLOBAL, "/dev/null");
+    assert.equal(check.env.GIT_CONFIG_NOSYSTEM, "1");
+    assert.ok(check.args[0].startsWith("--git-dir="), check.args.join(" "));
+    const secret = Buffer.from("x-access-token:t0ken").toString("base64");
+    assert.deepEqual(Object.entries(check.env).filter(([, v]) => String(v).includes("t0ken") || String(v).includes(secret)), []);
+    assert.equal("GIT_CONFIG_VALUE_0" in check.env, false);
     await checkout.cleanup();
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -120,6 +120,24 @@ export function cacheDirFor(platform, env, home) {
   return join(env.XDG_CACHE_HOME || join(home, ".cache"), "crc-brief-host");
 }
 
+/**
+ * Returns the one way the helper stops: it stops a running brief or question, waits until every request
+ * has finished (a run deletes its checkout as it ends), then exits. Later calls do nothing more.
+ * @param {{ state: { controller?: AbortController }, pending: Set<Promise<unknown>>, exit: (code: number) => void }} input
+ * @returns {() => Promise<void>}
+ */
+export function shutdownOnce({ state, pending, exit }) {
+  let stopping;
+  return () => {
+    stopping ??= (async () => {
+      state.controller?.abort();
+      await Promise.allSettled([...pending]);
+      exit(0);
+    })();
+    return stopping;
+  };
+}
+
 function main() {
   const flag = process.argv.indexOf("--claude");
   const claudePath = flag === -1 ? undefined : process.argv[flag + 1];
@@ -156,13 +174,12 @@ function main() {
     (error) => console.error(error.message),
   );
   process.stdin.on("data", feed);
-  // The port closed (the extension disconnected, or Chrome quit): stop a running brief or question,
-  // let it remove its checkout, then leave.
-  process.stdin.on("end", async () => {
-    context.state.controller?.abort();
-    await Promise.allSettled([...pending]);
-    process.exit(0);
-  });
+  // The port closed (the extension disconnected, or Chrome quit), or the helper was told to stop
+  // (Ctrl+C in a terminal): stop a running brief or question, let it remove its checkout, then leave.
+  const shutdown = shutdownOnce({ state: context.state, pending, exit: (code) => process.exit(code) });
+  process.stdin.on("end", shutdown);
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 }
 
 if (isMain(import.meta.url)) main();

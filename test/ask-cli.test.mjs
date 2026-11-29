@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildAskRequest, findBrief, formatAnswer, parseArgs, readThread, run } from "../host/ask-cli.mjs";
+import { buildAskRequest, findBrief, formatAnswer, helperEnv, parseArgs, readThread, run, startHelper } from "../host/ask-cli.mjs";
 import { renderComment } from "../lib/render.mjs";
 import { exampleBrief, runUrl } from "./helpers.mjs";
 
@@ -109,7 +109,7 @@ test("formatAnswer shows the view, the gaps, the code, the note and the numbers"
 const answer = { text: "A.", view: "", couldNotConfirm: [], refs: [] };
 const value = { answer, commit: "c", headSha: "c", behind: false, model: "m", refsMoved: 0, refsRemoved: 0, stats: { seconds: 1, turns: 1, costUsd: 0.01 } };
 
-function setup({ comments = [comment(exampleBrief())], reply = { id: 1, ok: true, value }, env = { GH_TOKEN: "t0ken" }, claude = "/bin/claude" } = {}) {
+function setup({ comments = [comment(exampleBrief())], reply = { id: 1, ok: true, value }, env = { GH_TOKEN: "t0ken" }, claude = "/bin/claude", stage = "working" } = {}) {
   const lines = [];
   const requests = [];
   const { fetch, calls } = fakeFetch(comments);
@@ -121,7 +121,7 @@ function setup({ comments = [comment(exampleBrief())], reply = { id: 1, ok: true
       findClaude: () => claude ?? undefined,
       startHelper: async (request, options) => {
         requests.push({ request, options });
-        options.onProgress("working");
+        options.onProgress(stage);
         return reply;
       },
     }),
@@ -220,4 +220,85 @@ test("--item without --question is a usage error", async () => {
   const t = setup();
   assert.equal(await t.go(["--pr", PR_ARG, "--item", ids[0]]), 2);
   assert.equal(t.requests.length, 0);
+});
+
+// ---- the terminal ----
+const OSC52 = "\x1b]52;c;ZXZpbA==\x07";
+const hasControl = (text) => /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(text);
+
+test("item titles from the brief are printed without control characters", async () => {
+  const brief = exampleBrief();
+  brief.items[0].title = `Evil${OSC52} title\u009b31m`;
+  const t = setup({ comments: [comment(brief)] });
+  assert.equal(await t.go(["--pr", PR_ARG]), 0);
+  const line = t.lines.find((l) => l.startsWith(brief.items[0].id + "  ["));
+  assert.ok(line.includes("Evil]52;c;ZXZpbA== title31m"), line);
+  for (const l of t.lines) assert.equal(hasControl(l), false, JSON.stringify(l));
+});
+
+test("the answer, the progress and an error are printed without control characters", async () => {
+  const evil = { ...value, answer: { ...answer, text: `First${OSC52}\nSecond`, view: `V\x1b[2J`, refs: [{ path: "a\x1b.js", startLine: 1, endLine: 1, note: "N\u0085" }] } };
+  const t = setup({ reply: { id: 1, ok: true, value: evil }, stage: "analyzing\x1b]0;x\x07" });
+  assert.equal(await t.go(["--pr", PR_ARG, "--item", ids[0], "--question", "Q?"]), 0);
+  const printed = t.lines.join("\n");
+  for (const l of t.lines) assert.equal(hasControl(l.replaceAll("\n", "")), false, JSON.stringify(l));
+  assert.ok(printed.includes("First]52;c;ZXZpbA==\nSecond"), printed);
+  assert.ok(t.lines.includes("analyzing]0;x"), JSON.stringify(t.lines));
+  assert.equal(formatAnswer(evil).includes("\x1b"), false);
+
+  const failing = setup({ reply: { id: 1, ok: false, error: { code: "unknown\x1b", message: `M${OSC52}` } } });
+  assert.equal(await failing.go(["--pr", PR_ARG, "--item", ids[0], "--question", "Q?"]), 1);
+  assert.ok(failing.lines.includes("unknown: M]52;c;ZXZpbA=="), JSON.stringify(failing.lines));
+});
+
+test("findBrief compares the organization and the repository without case", async () => {
+  const { fetch } = fakeFetch([comment(exampleBrief())]);
+  const found = await findBrief({ pr: { org: pr.org.toUpperCase(), repo: "PayMents", number: pr.number }, token: "t0ken", fetch });
+  assert.notEqual(found, null);
+});
+
+test("helperEnv removes GH_TOKEN and keeps the rest", () => {
+  const env = { GH_TOKEN: "t0ken", PATH: "/bin", HOME: "/h" };
+  assert.deepEqual(helperEnv(env), { PATH: "/bin", HOME: "/h" });
+  assert.equal(env.GH_TOKEN, "t0ken");
+});
+
+/** Writes a stand-in for host/main.mjs that answers with the given program body. */
+function fakeHelper(body) {
+  const dir = mkdtempSync(join(tmpdir(), "ask-cli-helper-"));
+  const protocol = new URL("../host/protocol.mjs", import.meta.url).href;
+  const path = join(dir, "helper.mjs");
+  writeFileSync(path, `import { createDecoder, encodeMessage } from ${JSON.stringify(protocol)};
+const send = (m) => process.stdout.write(encodeMessage(m));
+let request;
+process.stdin.on("data", createDecoder((m) => { request = m; onRequest(m); }, () => {}));
+// A stand-in never outlives a failed test.
+setTimeout(() => process.exit(3), 3000);
+${body}
+`);
+  return path;
+}
+
+test("startHelper starts the helper without GH_TOKEN in its environment", async () => {
+  const script = fakeHelper(`function onRequest(m) { send({ id: m.id, ok: true, value: { envToken: process.env.GH_TOKEN ?? null, token: m.token } }); }
+process.stdin.on("end", () => process.exit(0));`);
+  const saved = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = "t0ken";
+  try {
+    const reply = await startHelper({ id: 1, type: "ask", token: "t0ken" }, { claudePath: "/bin/claude", onProgress: () => {}, script });
+    assert.deepEqual(reply.value, { envToken: null, token: "t0ken" });
+  } finally {
+    if (saved === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = saved;
+  }
+});
+
+test("Ctrl+C in the tool closes the helper's input and waits for its last reply", { timeout: 10000 }, async () => {
+  // The fake helper stops only when its input closes, as the real one does.
+  const script = fakeHelper(`function onRequest(m) { send({ id: m.id, type: "progress", stage: "analyzing" }); }
+process.stdin.on("end", () => { send({ id: request.id, ok: false, error: { code: "cancelled", message: "The run was stopped." } }); process.exit(0); });`);
+  const before = process.listenerCount("SIGINT");
+  const reply = await startHelper({ id: 1, type: "ask" }, { claudePath: "/bin/claude", onProgress: () => process.emit("SIGINT"), script });
+  assert.equal(reply?.error?.code, "cancelled");
+  assert.equal(process.listenerCount("SIGINT"), before);
 });
